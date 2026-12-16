@@ -142,6 +142,12 @@ $isAdminPage = strpos($currentPage, 'admin-') === 0 || $currentPage === 'select-
             </a>
           </li>
           <li class="sidebar-item">
+            <a class="sidebar-link <?php echo ($currentPage == 'hall-of-fame.php') ? 'active' : ''; ?>" href="./hall-of-fame.php" aria-expanded="false">
+              <i class="ti ti-trophy"></i>
+              <span class="hide-menu">Venoms Champion's Legacy</span>
+            </a>
+          </li>
+          <li class="sidebar-item">
             <a class="sidebar-link has-arrow <?php echo (in_array($currentPage, ['score-table-solo.php', 'score-table-doubles.php', 'score-table-team.php', 'score-table-trio.php'])) ? 'active' : ''; ?>" href="javascript:void(0)" aria-expanded="false">
               <i class="ti ti-table"></i>
               <span class="hide-menu">Score Table</span>

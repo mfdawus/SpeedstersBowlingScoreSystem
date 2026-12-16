@@ -519,14 +519,14 @@ try {
         // =====================================
         
         case 'vote_lane':
-            // Player votes for lane preference
+            // Player votes/spins for lane assignment
             $duoId = $_POST['duo_id'] ?? 0;
-            $laneNumber = $_POST['lane_number'] ?? 0;
-            
-            if (!$duoId || !$laneNumber) {
-                throw new Exception('Duo ID and lane number required');
+            $laneNumber = isset($_POST['lane_number']) && $_POST['lane_number'] !== '' ? (int)$_POST['lane_number'] : null;
+
+            if (!$duoId) {
+                throw new Exception('Duo ID is required');
             }
-            
+
             // Verify player is in this duo
             $pdo = getDBConnection();
             $stmt = $pdo->prepare("
@@ -534,16 +534,16 @@ try {
             ");
             $stmt->execute([$duoId]);
             $duo = $stmt->fetch(PDO::FETCH_ASSOC);
-            
+
             if (!$duo || ($duo['player1_id'] != $userId && $duo['player2_id'] != $userId)) {
                 throw new Exception('You are not in this duo');
             }
-            
-            // Record vote
+
+            // Record vote (server picks eligible lane when $laneNumber is null)
             $response = recordLaneVote($duoId, $userId, $laneNumber);
-            
+
             if ($response['success'] && $response['consensus']) {
-                $response['message'] = "Consensus reached! Assigned to Lane {$response['assigned_lane']}";
+                $response['message'] = "Lane {$response['assigned_lane']} assigned for your duo";
             } else if ($response['success']) {
                 $response['message'] = 'Your vote has been recorded. Waiting for partner...';
             }

@@ -1263,7 +1263,7 @@ function getLaneConfig($sessionId) {
             'available_lanes' => $row['available_lanes'],
         ];
     } catch (PDOException $e) {
-        return ['lanes_count' => 8, 'players_per_lane' => 4, 'assignment_locked' => 0, 'lane_selection_open' => 1];
+        return ['lanes_count' => 8, 'players_per_lane' => 4, 'assignment_locked' => 0, 'lane_selection_open' => 1, 'available_lanes' => null];
     }
 }
 
@@ -1278,7 +1278,31 @@ function getAvailableLanes($sessionId) {
     if (!empty($config['available_lanes'])) {
         $lanes = json_decode($config['available_lanes'], true);
         if (is_array($lanes)) {
-            return array_filter($lanes, 'is_numeric'); // Filter out any non-numeric values
+            $filtered = array_values(array_map('intval', array_filter($lanes, 'is_numeric')));
+            if (!empty($filtered)) {
+                return $filtered;
+            }
+        } elseif (is_string($config['available_lanes'])) {
+            // Also support comma-separated or range strings like "1-3" or "1, 2, 3"
+            $parsed = [];
+            foreach (explode(',', $config['available_lanes']) as $part) {
+                $part = trim($part);
+                if (preg_match('/^(\d+)\s*-\s*(\d+)$/', $part, $m)) {
+                    $start = (int)$m[1];
+                    $end = (int)$m[2];
+                    if ($start <= $end && ($end - $start) <= 100) {
+                        for ($n = $start; $n <= $end; $n++) {
+                            $parsed[] = $n;
+                        }
+                    }
+                } elseif (is_numeric($part)) {
+                    $parsed[] = (int)$part;
+                }
+            }
+            $parsed = array_values(array_unique(array_filter($parsed, function ($n) { return $n > 0; })));
+            if (!empty($parsed)) {
+                return $parsed;
+            }
         }
     }
     
@@ -1576,6 +1600,191 @@ function autoAssignRemainingParticipants($sessionId) {
         return ['success' => true, 'assigned' => $assignedCount];
     } catch (PDOException $e) {
         if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();
+        return ['success' => false, 'message' => 'Database error'];
+    }
+}
+
+/**
+ * Atomically assign a lane (explicit choice or random available) to a participant
+ * and their duo partner (if in a Doubles duo) using row-level locks.
+ */
+function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
+    try {
+        $pdo = getDBConnection();
+        $pdo->beginTransaction();
+
+        // Lock session row and verify status + lane selection settings
+        $sessionStmt = $pdo->prepare("
+            SELECT session_id, game_mode, status
+            FROM game_sessions
+            WHERE session_id = ?
+            FOR UPDATE
+        ");
+        $sessionStmt->execute([$sessionId]);
+        $session = $sessionStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$session) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Session not found'];
+        }
+        if (!in_array($session['status'], ['Scheduled', 'Active'], true)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane selection is closed for this session'];
+        }
+
+        $config = getLaneConfig($sessionId);
+        if (!empty($config['assignment_locked'])) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane assignments are locked by admin'];
+        }
+        if (isset($config['lane_selection_open']) && (int)$config['lane_selection_open'] === 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane selection is currently closed'];
+        }
+
+        // Verify user is an enrolled participant (lock row)
+        $partStmt = $pdo->prepare("
+            SELECT participant_id, lane_number
+            FROM session_participants
+            WHERE session_id = ? AND user_id = ?
+            FOR UPDATE
+        ");
+        $partStmt->execute([$sessionId, $userId]);
+        $participant = $partStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$participant) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'You are not a participant in this session'];
+        }
+
+        if (!empty($participant['lane_number'])) {
+            $pdo->rollBack();
+            return [
+                'success' => false,
+                'message' => 'You already have a lane assigned (Lane ' . (int)$participant['lane_number'] . ')'
+            ];
+        }
+
+        // Check Doubles duo membership
+        $isDoubles = ($session['game_mode'] === 'Doubles');
+        $duoInfo = null;
+        $partnerId = null;
+
+        if ($isDoubles) {
+            $duoStmt = $pdo->prepare("
+                SELECT duo_id, player1_id, player2_id, lane_number AS duo_lane
+                FROM duo_teams
+                WHERE session_id = ? AND (player1_id = ? OR player2_id = ?)
+                LIMIT 1
+                FOR UPDATE
+            ");
+            $duoStmt->execute([$sessionId, $userId, $userId]);
+            $duoInfo = $duoStmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($duoInfo) {
+                if (!empty($duoInfo['duo_lane'])) {
+                    $pdo->rollBack();
+                    return [
+                        'success' => false,
+                        'message' => 'Your duo already has a lane assigned (Lane ' . (int)$duoInfo['duo_lane'] . ')'
+                    ];
+                }
+                $partnerId = ($duoInfo['player1_id'] == $userId) ? $duoInfo['player2_id'] : $duoInfo['player1_id'];
+
+                // Ensure partner row exists & is locked
+                $partnerStmt = $pdo->prepare("
+                    SELECT participant_id
+                    FROM session_participants
+                    WHERE session_id = ? AND user_id = ?
+                    FOR UPDATE
+                ");
+                $partnerStmt->execute([$sessionId, $partnerId]);
+                if (!$partnerStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $insPartner = $pdo->prepare("
+                        INSERT INTO session_participants (session_id, user_id, joined_at)
+                        VALUES (?, ?, NOW())
+                    ");
+                    $insPartner->execute([$sessionId, $partnerId]);
+                }
+            }
+        }
+
+        $availableLanes = getAvailableLanes($sessionId);
+        if (empty($availableLanes)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'No lanes configured for this session'];
+        }
+
+        // Lock current lane occupancy counts
+        $playersNeeded = ($isDoubles && $duoInfo) ? 2 : 1;
+        $countStmt = $pdo->prepare("
+            SELECT lane_number, COUNT(*) AS player_count
+            FROM session_participants
+            WHERE session_id = ? AND lane_number IS NOT NULL
+            GROUP BY lane_number
+            FOR UPDATE
+        ");
+        $countStmt->execute([$sessionId]);
+        $laneCounts = $countStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        $eligibleLanes = [];
+        foreach ($availableLanes as $laneNum) {
+            $currentCount = isset($laneCounts[$laneNum]) ? (int)$laneCounts[$laneNum] : 0;
+            if (($currentCount + $playersNeeded) <= (int)$config['players_per_lane']) {
+                $eligibleLanes[] = (int)$laneNum;
+            }
+        }
+
+        if (empty($eligibleLanes)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'All lanes are currently full'];
+        }
+
+        if ($requestedLane !== null) {
+            $targetLane = (int)$requestedLane;
+            if (!in_array($targetLane, $availableLanes, true)) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Selected lane is not available for this session'];
+            }
+            if (!in_array($targetLane, $eligibleLanes, true)) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Selected lane is full'];
+            }
+        } else {
+            $targetLane = $eligibleLanes[array_rand($eligibleLanes)];
+        }
+
+        // Assign user
+        $updUser = $pdo->prepare("UPDATE session_participants SET lane_number = ? WHERE session_id = ? AND user_id = ?");
+        if (!$updUser->execute([$targetLane, $sessionId, $userId])) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Failed to assign lane'];
+        }
+
+        // Assign partner & duo_teams if Doubles
+        if ($isDoubles && $duoInfo && $partnerId) {
+            $updPartner = $pdo->prepare("UPDATE session_participants SET lane_number = ? WHERE session_id = ? AND user_id = ?");
+            if (!$updPartner->execute([$targetLane, $sessionId, $partnerId])) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Failed to assign lane to partner'];
+            }
+            $updDuo = $pdo->prepare("UPDATE duo_teams SET lane_number = ? WHERE duo_id = ?");
+            $updDuo->execute([$targetLane, $duoInfo['duo_id']]);
+        }
+
+        $pdo->commit();
+        return [
+            'success' => true,
+            'lane_number' => $targetLane,
+            'message' => ($isDoubles && $duoInfo)
+                ? 'Lane assigned to you and your partner successfully!'
+                : 'Lane assigned successfully'
+        ];
+    } catch (Exception $e) {
+        if (isset($pdo) && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log("Error in assignLaneToParticipant: " . $e->getMessage());
         return ['success' => false, 'message' => 'Database error'];
     }
 }

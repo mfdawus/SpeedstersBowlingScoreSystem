@@ -466,6 +466,7 @@ try {
 
   <script src="./assets/libs/jquery/dist/jquery.min.js"></script>
   <script src="./assets/libs/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="./assets/js/lane-wheel.js"></script>
   <script src="./assets/js/sidebarmenu.js"></script>
   <script src="./assets/js/app.min.js"></script>
   <script src="./assets/libs/simplebar/dist/simplebar.js"></script>
@@ -643,6 +644,8 @@ try {
     let currentSessionId = null;
     let currentDuoId = null;
     let duoPollInterval = null;
+    let laneSpinWheel = null;
+    let wheelLanesLoadedForSession = null;
 
     // Initialize page
     document.addEventListener('DOMContentLoaded', function() {
@@ -1084,16 +1087,27 @@ try {
                 </div>
 
                 <div id="laneVotingArea" class="mb-3" style="display:none;">
-                  <h6>Lane Voting</h6>
-                  <p class="text-muted small mb-2" id="laneVotingHelpText">
-                    One player from your duo can randomize your lane. Once chosen, the lane is locked for your team.
-                  </p>
-                  <div class="d-flex gap-2">
-                    <button id="randomLaneBtn" class="btn btn-outline-primary" onclick="voteForRandomLane()">
-                      Randomize Lane
-                    </button>
+                  <div class="card border">
+                    <div class="card-body p-4">
+                      <div class="d-flex align-items-center justify-content-between mb-2">
+                        <h6 class="mb-0">
+                          <i class="ti ti-rotate-clockwise-2 me-2 text-primary"></i>Lane Voting
+                        </h6>
+                        <span id="laneAssignedBadge" class="badge bg-success" style="display:none;"></span>
+                      </div>
+                      <p class="text-muted small mb-3" id="laneVotingHelpText">
+                        Spin the wheel once to draw a lane for your duo. Once landed, the lane is locked for your team.
+                      </p>
+                      <div class="text-center">
+                        <div id="laneWheelContainer" class="mb-3"></div>
+                        <button id="randomLaneBtn" class="btn btn-primary px-4" onclick="voteForRandomLane()">
+                          <i class="ti ti-player-play me-2"></i>Spin for Lane
+                        </button>
+                      </div>
+                      <p class="text-muted small text-center mt-3 mb-0" id="laneStatusText"></p>
+                      <div id="laneMatesContainer" class="mt-3 pt-3 border-top" style="display:none;"></div>
+                    </div>
                   </div>
-                  <p class="text-muted small mt-2" id="laneStatusText"></p>
                 </div>
 
                 <button class="btn btn-outline-secondary" onclick="location.reload()">
@@ -1227,26 +1241,38 @@ try {
             });
           }
 
-          // Lane info and button visibility
+          // Lane info and button visibility (do not clobber while wheel is spinning)
+          if (laneSpinWheel && laneSpinWheel.isSpinning) {
+            return;
+          }
+
+          laneArea.style.display = 'block';
+          ensureLaneWheelInitialized();
+          const laneAssignedBadge = document.getElementById('laneAssignedBadge');
+
           if (duo.lane_number) {
-            laneArea.style.display = 'block';
-            laneStatusText.textContent = 'Lane assigned: ' + duo.lane_number + '. Lane voting is closed.';
+            if (laneAssignedBadge) {
+              laneAssignedBadge.textContent = 'Lane ' + duo.lane_number;
+              laneAssignedBadge.style.display = 'inline-block';
+            }
+            laneStatusText.textContent = 'Lane assigned: Lane ' + duo.lane_number + '. Lane voting is closed.';
             if (randomLaneBtn) randomLaneBtn.disabled = true;
             if (laneHelpText) laneHelpText.textContent = 'Lane has been set for your duo.';
+            renderLaneMatesInVotingArea(currentSessionId, duo.lane_number);
           } else {
-            laneArea.style.display = 'block';
+            const matesEl = document.getElementById('laneMatesContainer');
+            if (matesEl) matesEl.style.display = 'none';
+            if (laneAssignedBadge) laneAssignedBadge.style.display = 'none';
             if (duo.is_player1) {
-              // This player is allowed to randomize the lane
               if (randomLaneBtn) randomLaneBtn.disabled = false;
               if (laneHelpText) laneHelpText.textContent =
-                'You can randomize the lane once for your duo. Your partner cannot change it.';
-              laneStatusText.textContent = 'No lane assigned yet. Click "Randomize Lane" once.';
+                'Spin the wheel once to draw a lane for your duo. Your partner cannot change it.';
+              laneStatusText.textContent = 'No lane assigned yet. Click "Spin for Lane" to spin.';
             } else {
-              // Partner will randomize
               if (randomLaneBtn) randomLaneBtn.disabled = true;
               if (laneHelpText) laneHelpText.textContent =
-                'Your partner will randomize the lane for your duo.';
-              laneStatusText.textContent = 'Waiting for your partner to randomize the lane.';
+                'Your partner will spin the wheel to draw the lane for your duo.';
+              laneStatusText.textContent = 'Waiting for your partner to spin for a lane.';
             }
           }
         })
@@ -1355,41 +1381,139 @@ try {
         });
     };
 
-    function voteForRandomLane() {
-      if (!currentDuoId) {
-        alert('Duo not found yet. Please wait for pairing to complete.');
-        return;
+    function ensureLaneWheelInitialized() {
+      const container = document.getElementById('laneWheelContainer');
+      if (!container || typeof LaneSpinWheel === 'undefined') return;
+
+      if (!laneSpinWheel || laneSpinWheel.container !== container) {
+        laneSpinWheel = new LaneSpinWheel(container, { size: 264 });
       }
 
-      // Randomly choose lane 1 or 2
-      const laneNumber = Math.random() < 0.5 ? 1 : 2;
+      if (currentSessionId && wheelLanesLoadedForSession !== currentSessionId) {
+        wheelLanesLoadedForSession = currentSessionId;
+        loadWheelLanesForSession(currentSessionId);
+      }
+    }
 
+    function loadWheelLanesForSession(sessionId) {
       const formData = new FormData();
-      formData.append('action', 'vote_lane');
-      formData.append('duo_id', currentDuoId);
-      formData.append('lane_number', laneNumber);
+      formData.append('action', 'lane_status');
+      formData.append('session_id', sessionId);
 
-      fetch('ajax/duo-management.php', {
+      return fetch('ajax/session-management.php', {
         method: 'POST',
         body: formData
       })
         .then(res => res.json())
         .then(data => {
-          const laneStatusText = document.getElementById('laneStatusText');
-          if (!laneStatusText) return;
-
-          if (!data.success) {
-            laneStatusText.textContent = data.message || 'Failed to record lane vote.';
-            return;
+          if (data.success && data.status && Array.isArray(data.status.lanes) && laneSpinWheel) {
+            laneSpinWheel.setLanes(data.status.lanes);
+            return data.status;
+          } else if (laneSpinWheel) {
+            laneSpinWheel.setLanes([]);
           }
-
-          laneStatusText.textContent = data.message || ('Lane chosen: ' + laneNumber + '.');
-          // Immediately refresh duo info to show assigned lane
-          checkMyDuoStatus();
+          return null;
         })
-        .catch(err => {
-          console.error('Error voting for lane:', err);
+        .catch(() => {
+          if (laneSpinWheel) {
+            laneSpinWheel.setLanes([]);
+          }
+          return null;
         });
+    }
+
+    function renderLaneMatesInVotingArea(sessionId, laneNumber) {
+      const matesEl = document.getElementById('laneMatesContainer');
+      if (!matesEl || !sessionId || !laneNumber) return;
+
+      loadWheelLanesForSession(sessionId).then(status => {
+        if (!status || !Array.isArray(status.lanes)) return;
+        const laneInfo = status.lanes.find(l => Number(l.lane_number) === Number(laneNumber));
+        if (!laneInfo) return;
+
+        const players = Array.isArray(laneInfo.players) ? laneInfo.players : [];
+        if (players.length === 0) {
+          matesEl.innerHTML = `<small class="text-muted">No players listed on Lane ${Number(laneNumber)} yet.</small>`;
+        } else {
+          const pills = players.map(p => {
+            const name = `${p.first_name || ''} ${p.last_name || ''}`.trim();
+            return `<span class="badge bg-light text-dark border px-2 py-1">${name.replace(/</g, '&lt;')}</span>`;
+          }).join(' ');
+          matesEl.innerHTML = `
+            <div class="small fw-semibold text-primary mb-2">
+              <i class="ti ti-users me-1"></i>Players on Lane ${Number(laneNumber)}
+            </div>
+            <div class="d-flex flex-wrap gap-1">${pills}</div>
+          `;
+        }
+        matesEl.style.display = 'block';
+      });
+    }
+
+    async function voteForRandomLane() {
+      if (!currentDuoId) {
+        alert('Duo not found yet. Please wait for pairing to complete.');
+        return;
+      }
+      if (laneSpinWheel && laneSpinWheel.isSpinning) {
+        return;
+      }
+
+      const randomLaneBtn = document.getElementById('randomLaneBtn');
+      const laneStatusText = document.getElementById('laneStatusText');
+      if (randomLaneBtn) {
+        randomLaneBtn.disabled = true;
+        randomLaneBtn.innerHTML = '<i class="ti ti-loader me-2"></i>Spinning...';
+      }
+      if (laneStatusText) {
+        laneStatusText.textContent = 'Spinning the wheel...';
+      }
+
+      try {
+        ensureLaneWheelInitialized();
+        const formData = new FormData();
+        formData.append('action', 'vote_lane');
+        formData.append('duo_id', currentDuoId);
+
+        const res = await fetch('ajax/duo-management.php', {
+          method: 'POST',
+          body: formData
+        });
+        const data = await res.json();
+
+        if (!data.success) {
+          if (laneStatusText) {
+            laneStatusText.textContent = data.message || 'Failed to record lane vote.';
+          }
+          if (randomLaneBtn) {
+            randomLaneBtn.disabled = false;
+            randomLaneBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin for Lane';
+          }
+          return;
+        }
+
+        const assignedLane = data.assigned_lane || data.lane_number;
+        if (laneSpinWheel && assignedLane) {
+          await laneSpinWheel.spinToLane(assignedLane);
+        }
+
+        if (laneStatusText) {
+          laneStatusText.textContent = data.message || ('Lane ' + assignedLane + ' assigned for your duo.');
+        }
+        if (randomLaneBtn) {
+          randomLaneBtn.innerHTML = '<i class="ti ti-check me-2"></i>Lane ' + assignedLane + ' Assigned';
+        }
+        checkMyDuoStatus();
+      } catch (err) {
+        console.error('Error spinning for lane:', err);
+        if (laneStatusText) {
+          laneStatusText.textContent = 'An error occurred while spinning for a lane.';
+        }
+        if (randomLaneBtn) {
+          randomLaneBtn.disabled = false;
+          randomLaneBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin for Lane';
+        }
+      }
     }
 
     function joinSelectedGroup() {

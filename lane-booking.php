@@ -7,6 +7,7 @@ require_once 'includes/duo-helper.php';
 $currentUser = getCurrentUser();
 $userActiveSession = null;
 $userLaneAssignment = null;
+$laneMates = [];
 $duoInfo = null;
 $duoPartner = null;
 
@@ -46,6 +47,18 @@ if ($currentUser) {
                     if ($result && $result['lane_number']) {
                         $userLaneAssignment = $result['lane_number'];
                     }
+                }
+                // Fetch all players currently assigned to the user's lane
+                if ($userLaneAssignment) {
+                    $matesStmt = $pdo->prepare("
+                        SELECT u.user_id, u.first_name, u.last_name, u.profile_picture
+                        FROM session_participants sp
+                        JOIN users u ON sp.user_id = u.user_id
+                        WHERE sp.session_id = ? AND sp.lane_number = ?
+                        ORDER BY (u.user_id = ?) DESC, u.first_name ASC, u.last_name ASC
+                    ");
+                    $matesStmt->execute([$activeSession['session_id'], $userLaneAssignment, $currentUser['user_id']]);
+                    $laneMates = $matesStmt->fetchAll(PDO::FETCH_ASSOC);
                 }
             } catch (Exception $e) {
                 error_log("Error fetching lane assignment: " . $e->getMessage());
@@ -98,7 +111,19 @@ if ($currentUser) {
                             ];
                         }
                     }
-                } catch (Exception $e) {
+                    // Fetch all players currently assigned to the user's lane
+                if ($userLaneAssignment) {
+                    $matesStmt = $pdo->prepare("
+                        SELECT u.user_id, u.first_name, u.last_name, u.profile_picture
+                        FROM session_participants sp
+                        JOIN users u ON sp.user_id = u.user_id
+                        WHERE sp.session_id = ? AND sp.lane_number = ?
+                        ORDER BY (u.user_id = ?) DESC, u.first_name ASC, u.last_name ASC
+                    ");
+                    $matesStmt->execute([$activeSession['session_id'], $userLaneAssignment, $currentUser['user_id']]);
+                    $laneMates = $matesStmt->fetchAll(PDO::FETCH_ASSOC);
+                }
+            } catch (Exception $e) {
                     error_log("Error fetching duo info: " . $e->getMessage());
                 }
             }
@@ -502,6 +527,37 @@ if ($currentUser) {
                             <?php endif; ?>
                           </small>
                           
+                          <?php if ($userLaneAssignment): ?>
+                          <div class="mt-3 pt-3 border-top">
+                            <div class="d-flex align-items-center mb-2">
+                              <i class="ti ti-users me-2 text-primary"></i>
+                              <strong class="text-primary">Players on Lane <?php echo (int)$userLaneAssignment; ?>:</strong>
+                            </div>
+                            <?php if (!empty($laneMates)): ?>
+                            <div class="d-flex flex-wrap gap-2">
+                              <?php foreach ($laneMates as $mate): ?>
+                                <?php
+                                  $basePath = defined('BASE_PATH') ? BASE_PATH : '';
+                                  $matePic = (!empty($mate['profile_picture']) && $mate['profile_picture'] !== 'default-avatar.png')
+                                    ? $basePath . '/uploads/profile_pictures/' . $mate['profile_picture']
+                                    : $basePath . '/assets/images/profile/user-' . (($mate['user_id'] % 8) + 1) . '.jpg';
+                                  $isMe = ($mate['user_id'] == $currentUser['user_id']);
+                                ?>
+                                <div class="d-inline-flex align-items-center border rounded px-2 py-1 bg-light">
+                                  <img src="<?php echo htmlspecialchars($matePic); ?>" alt="Player" class="rounded-circle me-2" width="24" height="24" style="object-fit: cover;">
+                                  <span class="small fw-medium"><?php echo htmlspecialchars($mate['first_name'] . ' ' . $mate['last_name']); ?></span>
+                                  <?php if ($isMe): ?>
+                                    <span class="badge bg-primary ms-2" style="font-size: 0.65rem;">You</span>
+                                  <?php endif; ?>
+                                </div>
+                              <?php endforeach; ?>
+                            </div>
+                            <?php else: ?>
+                            <small class="text-muted">No other players assigned to this lane yet.</small>
+                            <?php endif; ?>
+                          </div>
+                          <?php endif; ?>
+
                           <?php if ($duoInfo && $duoPartner): ?>
                           <div class="mt-3 pt-3 border-top">
                             <div class="d-flex align-items-center mb-2">
@@ -581,7 +637,19 @@ if ($currentUser) {
                           ");
                           $stmt->execute([$currentUser['user_id']]);
                           $laneHistory = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                      } catch (Exception $e) {
+                          // Fetch all players currently assigned to the user's lane
+                if ($userLaneAssignment) {
+                    $matesStmt = $pdo->prepare("
+                        SELECT u.user_id, u.first_name, u.last_name, u.profile_picture
+                        FROM session_participants sp
+                        JOIN users u ON sp.user_id = u.user_id
+                        WHERE sp.session_id = ? AND sp.lane_number = ?
+                        ORDER BY (u.user_id = ?) DESC, u.first_name ASC, u.last_name ASC
+                    ");
+                    $matesStmt->execute([$activeSession['session_id'], $userLaneAssignment, $currentUser['user_id']]);
+                    $laneMates = $matesStmt->fetchAll(PDO::FETCH_ASSOC);
+                }
+            } catch (Exception $e) {
                           // Handle error silently
                       }
                   }
@@ -657,6 +725,7 @@ if ($currentUser) {
 
   <script src="./assets/libs/jquery/dist/jquery.min.js"></script>
   <script src="./assets/libs/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="./assets/js/lane-wheel.js"></script>
   <script src="./assets/js/sidebarmenu.js"></script>
   <script src="./assets/js/app.min.js"></script>
   <script src="./assets/libs/simplebar/dist/simplebar.js"></script>
@@ -824,9 +893,10 @@ if ($currentUser) {
     // Global variables
     let currentSessionId = <?php echo $userActiveSession ? $userActiveSession['session_id'] : 'null'; ?>;
     let currentUserLane = <?php echo $userLaneAssignment ? $userLaneAssignment : 'null'; ?>;
+    let bookingSpinWheel = null;
 
-    // Draw random lane function
-    async function drawRandomLane() {
+    // Open Spin-a-Wheel modal and draw random lane
+    async function drawRandomLane(triggerBtn) {
       if (!currentSessionId) {
         alert('No active session found');
         return;
@@ -837,38 +907,103 @@ if ($currentUser) {
         return;
       }
 
-      // Show loading state
-      const button = event.target;
-      const originalText = button.innerHTML;
-      button.disabled = true;
-      button.innerHTML = '<i class="ti ti-loader me-2"></i>Drawing...';
+      // Ensure modal exists in DOM
+      let modalEl = document.getElementById('spinWheelModal');
+      if (!modalEl) {
+        modalEl = document.createElement('div');
+        modalEl.className = 'modal fade';
+        modalEl.id = 'spinWheelModal';
+        modalEl.tabIndex = -1;
+        modalEl.innerHTML = `
+          <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+              <div class="modal-header">
+                <h5 class="modal-title"><i class="ti ti-rotate-clockwise-2 me-2 text-primary"></i>Spin for Your Lane</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+              </div>
+              <div class="modal-body text-center p-4">
+                <p class="text-muted small mb-3">Spin the wheel to draw an available lane for this session.</p>
+                <div id="bookingWheelContainer" class="mb-3"></div>
+                <p id="bookingWheelStatus" class="text-muted small mb-0"></p>
+              </div>
+              <div class="modal-footer justify-content-center">
+                <button type="button" id="bookingSpinBtn" class="btn btn-primary px-4">
+                  <i class="ti ti-player-play me-2"></i>Spin Wheel
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modalEl);
+      }
+
+      const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+      modal.show();
+
+      const statusEl = document.getElementById('bookingWheelStatus');
+      const spinBtn = document.getElementById('bookingSpinBtn');
+      statusEl.textContent = 'Loading available lanes...';
+      spinBtn.disabled = true;
+
+      bookingSpinWheel = new LaneSpinWheel('#bookingWheelContainer', { size: 264 });
 
       try {
-        const form = new FormData();
-        form.append('action', 'draw_random_lane');
-        form.append('session_id', currentSessionId);
-
-        const response = await fetch('ajax/session-management.php', {
-          method: 'POST',
-          body: form
-        });
-
-        const result = await response.json();
-
-        if (result.success) {
-          alert('Lane drawn successfully! You have been assigned to Lane ' + result.lane_number);
-          location.reload();
+        const statusForm = new FormData();
+        statusForm.append('action', 'lane_status');
+        statusForm.append('session_id', currentSessionId);
+        const statusRes = await fetch('ajax/session-management.php', { method: 'POST', body: statusForm });
+        const statusData = await statusRes.json();
+        if (statusData.success && statusData.status && Array.isArray(statusData.status.lanes) && statusData.status.lanes.length > 0) {
+          bookingSpinWheel.setLanes(statusData.status.lanes);
+          statusEl.textContent = 'Ready to spin (' + statusData.status.lanes.length + ' lanes configured).';
+          spinBtn.disabled = false;
         } else {
-          alert('Failed to draw lane: ' + (result.message || 'Unknown error'));
-          button.disabled = false;
-          button.innerHTML = originalText;
+          bookingSpinWheel.setLanes([]);
+          statusEl.textContent = statusData.message || 'No lanes configured for this session.';
+          spinBtn.disabled = true;
         }
-      } catch (error) {
-        console.error('Error:', error);
-        alert('An error occurred while drawing your lane');
-        button.disabled = false;
-        button.innerHTML = originalText;
+      } catch (e) {
+        bookingSpinWheel.setLanes([]);
+        statusEl.textContent = 'Failed to load session lanes.';
+        spinBtn.disabled = true;
       }
+
+      spinBtn.onclick = async function () {
+        if (bookingSpinWheel.isSpinning) return;
+        spinBtn.disabled = true;
+        spinBtn.innerHTML = '<i class="ti ti-loader me-2"></i>Spinning...';
+        statusEl.textContent = 'Spinning the wheel...';
+
+        try {
+          const form = new FormData();
+          form.append('action', 'draw_random_lane');
+          form.append('session_id', currentSessionId);
+
+          const response = await fetch('ajax/session-management.php', {
+            method: 'POST',
+            body: form
+          });
+          const result = await response.json();
+
+          if (!result.success) {
+            statusEl.textContent = result.message || 'Failed to draw lane';
+            spinBtn.disabled = false;
+            spinBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin Wheel';
+            return;
+          }
+
+          await bookingSpinWheel.spinToLane(result.lane_number);
+          currentUserLane = result.lane_number;
+          statusEl.textContent = 'Assigned to Lane ' + result.lane_number + '.';
+          spinBtn.innerHTML = '<i class="ti ti-check me-2"></i>Lane ' + result.lane_number + ' Assigned';
+          setTimeout(() => location.reload(), 900);
+        } catch (error) {
+          console.error('Error:', error);
+          statusEl.textContent = 'An error occurred while drawing your lane.';
+          spinBtn.disabled = false;
+          spinBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin Wheel';
+        }
+      };
     }
   </script>
   
@@ -989,10 +1124,11 @@ if ($currentUser) {
     }
 
     async function loadLaneStatus() {
+      if (!currentSessionId) return;
       try {
         const form = new FormData();
         form.append('action', 'lane_status');
-        form.append('session_id', sessionId);
+        form.append('session_id', currentSessionId);
         const res = await fetch('ajax/session-management.php', { method: 'POST', body: form });
         const data = await res.json();
         if (!data.success) { renderStaticLanes(8); return; }
@@ -1107,7 +1243,8 @@ if ($currentUser) {
     }
     
     // Confirm lane selection from modal
-    document.getElementById('confirmLaneSelection').addEventListener('click', async function() {
+    const confirmLaneSelectionBtn = document.getElementById('confirmLaneSelection');
+    if (confirmLaneSelectionBtn) confirmLaneSelectionBtn.addEventListener('click', async function() {
       if (!selectedLane) return;
       
       const originalText = this.innerHTML;
@@ -1200,7 +1337,8 @@ if ($currentUser) {
     }
 
     // Confirm booking
-    document.getElementById('confirmBooking').addEventListener('click', function() {
+    const confirmBookingBtn = document.getElementById('confirmBooking');
+    if (confirmBookingBtn) confirmBookingBtn.addEventListener('click', function() {
       if (selectedDate && selectedTime && selectedLane) {
         // Show success message
         alert(`Booking confirmed!\n\nDate: ${selectedDate.toLocaleDateString()}\nTime: ${selectedTime}\nLane: ${selectedLane}\n\nYou will receive a confirmation email shortly.`);
@@ -1217,15 +1355,21 @@ if ($currentUser) {
     const targetDate = new Date('2025-03-15T18:00:00').getTime();
     
     function updateCountdown() {
+      const daysEl = document.getElementById('days');
+      const hoursEl = document.getElementById('hours');
+      const minutesEl = document.getElementById('minutes');
+      const secondsEl = document.getElementById('seconds');
+      if (!daysEl || !hoursEl || !minutesEl || !secondsEl) return;
+
       const now = new Date().getTime();
       const distance = targetDate - now;
       
       if (distance < 0) {
         // Event has passed
-        document.getElementById('days').innerHTML = '00';
-        document.getElementById('hours').innerHTML = '00';
-        document.getElementById('minutes').innerHTML = '00';
-        document.getElementById('seconds').innerHTML = '00';
+        daysEl.innerHTML = '00';
+        hoursEl.innerHTML = '00';
+        minutesEl.innerHTML = '00';
+        secondsEl.innerHTML = '00';
         return;
       }
       
@@ -1234,17 +1378,16 @@ if ($currentUser) {
       const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
       const seconds = Math.floor((distance % (1000 * 60)) / 1000);
       
-      document.getElementById('days').innerHTML = days.toString().padStart(2, '0');
-      document.getElementById('hours').innerHTML = hours.toString().padStart(2, '0');
-      document.getElementById('minutes').innerHTML = minutes.toString().padStart(2, '0');
-      document.getElementById('seconds').innerHTML = seconds.toString().padStart(2, '0');
+      daysEl.innerHTML = days.toString().padStart(2, '0');
+      hoursEl.innerHTML = hours.toString().padStart(2, '0');
+      minutesEl.innerHTML = minutes.toString().padStart(2, '0');
+      secondsEl.innerHTML = seconds.toString().padStart(2, '0');
     }
     
-    // Update countdown every second
-    setInterval(updateCountdown, 1000);
-    
-    // Initial call
-    updateCountdown();
+    if (document.getElementById('days')) {
+      setInterval(updateCountdown, 1000);
+      updateCountdown();
+    }
   </script>
   
   <?php include 'includes/admin-popup.php'; ?>

@@ -27,9 +27,6 @@ function hdcpGetSession(PDO $pdo, $sessionId) {
 }
 
 function hdcpSaveConfiguration($sessionId, $evaluationStart, $evaluationEnd, $threshold, $pinsPerGame) {
-    if (!hdcpValidateDate($evaluationStart) || !hdcpValidateDate($evaluationEnd) || $evaluationStart > $evaluationEnd) {
-        throw new InvalidArgumentException('Choose a valid evaluation date range.');
-    }
     if (!hdcpIsNonNegativeInteger($threshold) || !hdcpIsNonNegativeInteger($pinsPerGame)) {
         throw new InvalidArgumentException('Threshold and free pins must be non-negative whole numbers.');
     }
@@ -52,11 +49,11 @@ function hdcpSaveConfiguration($sessionId, $evaluationStart, $evaluationEnd, $th
         $stmt->execute([$sessionId]);
         $stmt = $pdo->prepare("
             UPDATE game_sessions
-            SET hdcp_evaluation_start = ?, hdcp_evaluation_end = ?,
+            SET hdcp_evaluation_start = NULL, hdcp_evaluation_end = NULL,
                 hdcp_threshold_total = ?, hdcp_free_pins_per_game = ?, hdcp_status = 'Draft'
             WHERE session_id = ?
         ");
-        $stmt->execute([$evaluationStart, $evaluationEnd, (int)$threshold, (int)$pinsPerGame, $sessionId]);
+        $stmt->execute([(int)$threshold, (int)$pinsPerGame, $sessionId]);
         $pdo->commit();
         return true;
     } catch (Exception $e) {
@@ -68,94 +65,65 @@ function hdcpSaveConfiguration($sessionId, $evaluationStart, $evaluationEnd, $th
 }
 
 function hdcpGetSessionUnits(PDO $pdo, $sessionId, $gameMode) {
-    if ($gameMode === 'Solo') {
-        $sql = "
-            SELECT CAST(sp.user_id AS CHAR) AS subject_key,
-                   CONCAT(u.first_name, ' ', u.last_name) AS label,
-                   u.default_hdcp_pins_per_game AS player_default_hdcp_per_game
-            FROM session_participants sp
-            JOIN users u ON u.user_id = sp.user_id
-            WHERE sp.session_id = ?
-            UNION
-            SELECT CAST(gs.user_id AS CHAR), CONCAT(u.first_name, ' ', u.last_name),
-                   u.default_hdcp_pins_per_game
-            FROM game_scores gs
-            JOIN users u ON u.user_id = gs.user_id
-            WHERE gs.session_id = ? AND gs.game_mode = 'Solo'
-        ";
-    } elseif ($gameMode === 'Doubles') {
-        $sql = "
-            SELECT CAST(dt.duo_id AS CHAR) AS subject_key, dt.duo_name AS label,
-                   NULL AS player_default_hdcp_per_game
-            FROM duo_teams dt
-            WHERE dt.session_id = ? AND dt.status != 'Cancelled'
-            UNION
-            SELECT CAST(gs.duo_id AS CHAR), COALESCE(dt.duo_name, CONCAT('Duo #', gs.duo_id)),
-                   NULL
-            FROM game_scores gs
-            LEFT JOIN duo_teams dt ON dt.duo_id = gs.duo_id AND dt.session_id = gs.session_id
-            WHERE gs.session_id = ? AND gs.game_mode = 'Doubles' AND gs.duo_id IS NOT NULL
-        ";
-    } elseif ($gameMode === 'Team') {
-        $sql = "
-            SELECT DISTINCT u.team_name AS subject_key, u.team_name AS label,
-                   NULL AS player_default_hdcp_per_game
-            FROM session_participants sp
-            JOIN users u ON u.user_id = sp.user_id
-            WHERE sp.session_id = ? AND u.team_name IS NOT NULL AND u.team_name != ''
-            UNION
-            SELECT DISTINCT gs.team_name, gs.team_name, NULL
-            FROM game_scores gs
-            WHERE gs.session_id = ? AND gs.game_mode = 'Team'
-              AND gs.team_name IS NOT NULL AND gs.team_name != ''
-        ";
-    } else {
+    if (!in_array($gameMode, ['Solo', 'Doubles', 'Team'], true)) {
         throw new InvalidArgumentException('Unsupported game mode for HDCP.');
     }
 
+    $sql = "
+        SELECT CAST(sp.user_id AS CHAR) AS subject_key,
+               CONCAT(u.first_name, ' ', u.last_name) AS label,
+               u.default_hdcp_pins_per_game AS player_default_hdcp_per_game
+        FROM session_participants sp
+        JOIN users u ON u.user_id = sp.user_id
+        WHERE sp.session_id = ?
+        UNION
+        SELECT CAST(gs.user_id AS CHAR), CONCAT(u.first_name, ' ', u.last_name),
+               u.default_hdcp_pins_per_game
+        FROM game_scores gs
+        JOIN users u ON u.user_id = gs.user_id
+        WHERE gs.session_id = ? AND gs.game_mode = ? AND gs.status = 'Completed'
+    ";
     $stmt = $pdo->prepare($sql);
-    $stmt->execute([$sessionId, $sessionId]);
+    $stmt->execute([$sessionId, $sessionId, $gameMode]);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
 function hdcpGetEvaluationTotal(PDO $pdo, $sessionId, $subjectType, $subjectKey, $gameMode, $dateStart, $dateEnd) {
-    if ($subjectType === 'Player') {
-        $sql = "SELECT COALESCE(SUM(COALESCE(scratch_score, player_score)), 0)
-                FROM game_scores
-                WHERE user_id = ? AND game_mode = ? AND status = 'Completed'
-                  AND game_date BETWEEN ? AND ?";
-        $key = (int)$subjectKey;
-    } elseif ($subjectType === 'Duo') {
-        // Duo IDs are session-scoped, so history follows the same pair across sessions.
-        $sql = "SELECT COALESCE(SUM(COALESCE(gs.scratch_score, gs.player_score)), 0)
-                FROM game_scores gs
-                JOIN duo_teams historical_duo
-                  ON historical_duo.duo_id = gs.duo_id
-                 AND historical_duo.session_id = gs.session_id
-                JOIN duo_teams target_duo
-                  ON target_duo.session_id = ? AND target_duo.duo_id = ?
-                WHERE gs.game_mode = ? AND gs.status = 'Completed'
-                  AND gs.game_date BETWEEN ? AND ?
-                  AND (
-                    (historical_duo.player1_id = target_duo.player1_id AND historical_duo.player2_id = target_duo.player2_id)
-                    OR (historical_duo.player1_id = target_duo.player2_id AND historical_duo.player2_id = target_duo.player1_id)
-                  )";
-        $params = [$sessionId, (int)$subjectKey, $gameMode, $dateStart, $dateEnd];
-    } else {
-        $sql = "SELECT COALESCE(SUM(COALESCE(scratch_score, player_score)), 0)
-                FROM game_scores
-                WHERE team_name = ? AND game_mode = ? AND status = 'Completed'
-                  AND game_date BETWEEN ? AND ?";
-        $key = $subjectKey;
+    if ($subjectType !== 'Player') {
+        throw new InvalidArgumentException('HDCP evaluation is player-based for every game mode.');
     }
-
-    $stmt = $pdo->prepare($sql);
-    if ($subjectType === 'Duo') {
-        $stmt->execute($params);
-    } else {
-        $stmt->execute([$key, $gameMode, $dateStart, $dateEnd]);
-    }
+    $stmt = $pdo->prepare("
+        SELECT COALESCE(SUM(scratch_score), 0)
+        FROM (
+            SELECT COALESCE(gs.scratch_score, gs.player_score) AS scratch_score
+            FROM game_scores gs
+            WHERE gs.user_id = ? AND gs.game_mode = ? AND gs.status = 'Completed'
+            ORDER BY gs.game_date DESC, gs.game_time DESC, gs.created_at DESC, gs.score_id DESC
+            LIMIT 5
+        ) AS latest_five
+    ");
+    $stmt->execute([(int)$subjectKey, $gameMode]);
     return (int)$stmt->fetchColumn();
+}
+
+function hdcpGetEvaluationBounds(PDO $pdo, $subjectKey, $gameMode) {
+    $stmt = $pdo->prepare("
+        SELECT MIN(game_date) AS evaluation_start, MAX(game_date) AS evaluation_end
+        FROM (
+            SELECT gs.game_date
+            FROM game_scores gs
+            WHERE gs.user_id = ? AND gs.game_mode = ? AND gs.status = 'Completed'
+            ORDER BY gs.game_date DESC, gs.game_time DESC, gs.created_at DESC, gs.score_id DESC
+            LIMIT 5
+        ) AS latest_five
+    ");
+    $stmt->execute([(int)$subjectKey, $gameMode]);
+    $bounds = $stmt->fetch(PDO::FETCH_ASSOC);
+    $today = date('Y-m-d');
+    return [
+        'evaluation_start' => $bounds['evaluation_start'] ?: $today,
+        'evaluation_end' => $bounds['evaluation_end'] ?: $today
+    ];
 }
 
 function hdcpEvaluateSession($sessionId) {
@@ -163,9 +131,8 @@ function hdcpEvaluateSession($sessionId) {
     $pdo->beginTransaction();
     try {
         $session = hdcpGetSession($pdo, $sessionId);
-        if (!$session || !$session['hdcp_evaluation_start'] || !$session['hdcp_evaluation_end']
-            || $session['hdcp_threshold_total'] === null) {
-            throw new InvalidArgumentException('Save the evaluation period, threshold, and free pins first.');
+        if (!$session || $session['hdcp_threshold_total'] === null) {
+            throw new InvalidArgumentException('Save the threshold and free pins first.');
         }
         if ($session['hdcp_status'] === 'Locked') {
             throw new InvalidArgumentException('Locked HDCP awards cannot be re-evaluated.');
@@ -177,8 +144,7 @@ function hdcpEvaluateSession($sessionId) {
         ");
         $stmt->execute([$sessionId]);
 
-        $subjectType = $session['game_mode'] === 'Solo' ? 'Player'
-            : ($session['game_mode'] === 'Doubles' ? 'Duo' : 'Team');
+        $subjectType = 'Player';
         $units = hdcpGetSessionUnits($pdo, $sessionId, $session['game_mode']);
         $insert = $pdo->prepare("
             INSERT INTO session_handicaps
@@ -198,6 +164,11 @@ function hdcpEvaluateSession($sessionId) {
                 $session['hdcp_evaluation_start'],
                 $session['hdcp_evaluation_end']
             );
+            $bounds = hdcpGetEvaluationBounds(
+                $pdo,
+                $unit['subject_key'],
+                $session['game_mode']
+            );
             $calculatedPins = hdcpPinsForTotal(
                 $total,
                 $session['hdcp_threshold_total'],
@@ -209,7 +180,7 @@ function hdcpEvaluateSession($sessionId) {
             $pins = $playerDefaultPins > 0 ? $playerDefaultPins : $calculatedPins;
             $insert->execute([
                 $sessionId, $subjectType, $unit['subject_key'],
-                $session['hdcp_evaluation_start'], $session['hdcp_evaluation_end'],
+                $bounds['evaluation_start'], $bounds['evaluation_end'],
                 $total, $session['hdcp_threshold_total'], $pins
             ]);
             $awards[] = [
@@ -414,12 +385,9 @@ function hdcpEnsureScoringAllowed(PDO $pdo, $sessionId) {
 function hdcpApplyToScore(PDO $pdo, $sessionId, $scoreId, $gameNumber, $gameMode, $userId, $duoId, $teamName) {
     $session = hdcpEnsureScoringAllowed($pdo, $sessionId);
     if ($session['hdcp_status'] !== 'Locked') {
-        $pins = 0;
-        if ($gameMode === 'Solo') {
-            $stmt = $pdo->prepare("SELECT default_hdcp_pins_per_game FROM users WHERE user_id = ?");
-            $stmt->execute([$userId]);
-            $pins = (int)$stmt->fetchColumn();
-        }
+        $stmt = $pdo->prepare("SELECT default_hdcp_pins_per_game FROM users WHERE user_id = ?");
+        $stmt->execute([$userId]);
+        $pins = (int)$stmt->fetchColumn();
         $stmt = $pdo->prepare("
             UPDATE game_scores
             SET hdcp_applied = ?, hdcp_award_id = NULL
@@ -429,75 +397,22 @@ function hdcpApplyToScore(PDO $pdo, $sessionId, $scoreId, $gameNumber, $gameMode
         return;
     }
 
-    if ($gameMode === 'Solo') {
-        $subjectType = 'Player';
-        $subjectKey = (string)$userId;
-        $scopeSql = 'user_id = ?';
-        $scopeKey = (int)$userId;
-    } elseif ($gameMode === 'Doubles' && $duoId) {
-        $subjectType = 'Duo';
-        $subjectKey = (string)$duoId;
-        $scopeSql = 'duo_id = ?';
-        $scopeKey = (int)$duoId;
-    } elseif ($gameMode === 'Team' && $teamName !== null && $teamName !== '') {
-        $subjectType = 'Team';
-        $subjectKey = (string)$teamName;
-        $scopeSql = 'team_name = ?';
-        $scopeKey = (string)$teamName;
-    } else {
-        $stmt = $pdo->prepare("UPDATE game_scores SET hdcp_applied = 0, hdcp_award_id = NULL WHERE score_id = ?");
-        $stmt->execute([$scoreId]);
-        return;
-    }
-
-    // Keep a unit-game bonus on one deterministic row instead of multiplying it by its players.
     $stmt = $pdo->prepare("
         SELECT handicap_id, hdcp_pins_per_game
         FROM session_handicaps
         WHERE session_id = ? AND subject_type = ? AND subject_key = ? AND decision = 'Locked'
     ");
-    $stmt->execute([$sessionId, $subjectType, $subjectKey]);
+    $stmt->execute([$sessionId, 'Player', (string)$userId]);
     $award = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if ($gameMode === 'Solo') {
-        $stmt = $pdo->prepare("
-            UPDATE game_scores
-            SET hdcp_applied = ?, hdcp_award_id = ?
-            WHERE score_id = ?
-        ");
-        $stmt->execute([
-            $award ? (int)$award['hdcp_pins_per_game'] : 0,
-            $award ? (int)$award['handicap_id'] : null,
-            $scoreId
-        ]);
-        return;
-    }
 
     $stmt = $pdo->prepare("
         UPDATE game_scores
-        SET hdcp_applied = 0, hdcp_award_id = NULL
-        WHERE session_id = ? AND game_number = ? AND game_mode = ? AND $scopeSql
-          AND status = 'Completed'
+        SET hdcp_applied = ?, hdcp_award_id = ?
+        WHERE score_id = ?
     ");
-    $stmt->execute([$sessionId, $gameNumber, $gameMode, $scopeKey]);
-    if (!$award) {
-        return;
-    }
-
-    $stmt = $pdo->prepare("
-        SELECT MIN(score_id)
-        FROM game_scores
-        WHERE session_id = ? AND game_number = ? AND game_mode = ? AND $scopeSql
-          AND status = 'Completed'
-    ");
-    $stmt->execute([$sessionId, $gameNumber, $gameMode, $scopeKey]);
-    $anchorScoreId = $stmt->fetchColumn();
-    if ($anchorScoreId) {
-        $stmt = $pdo->prepare("
-            UPDATE game_scores
-            SET hdcp_applied = ?, hdcp_award_id = ?
-            WHERE score_id = ?
-        ");
-        $stmt->execute([(int)$award['hdcp_pins_per_game'], (int)$award['handicap_id'], $anchorScoreId]);
-    }
+    $stmt->execute([
+        $award ? (int)$award['hdcp_pins_per_game'] : 0,
+        $award ? (int)$award['handicap_id'] : null,
+        $scoreId
+    ]);
 }

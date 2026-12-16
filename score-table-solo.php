@@ -269,6 +269,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Total Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Avg/Game</th>
                               <th scope="col">Games Played</th>
@@ -281,8 +282,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="overallTableBody">
                             <tr>
-                              <td colspan="11" class="text-center py-4">
-                              <td colspan="12" class="text-center py-4">
+                              <td colspan="13" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading data...</span>
                               </td>
@@ -303,6 +303,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -312,7 +313,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game1TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 1 data...</span>
                               </td>
@@ -332,6 +333,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -341,7 +343,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game2TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="9" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 2 data...</span>
                               </td>
@@ -361,6 +363,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -370,7 +373,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game3TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="9" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 3 data...</span>
                               </td>
@@ -390,6 +393,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -399,7 +403,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game4TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="9" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 4 data...</span>
                               </td>
@@ -419,6 +423,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Lane</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -428,7 +433,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game5TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="9" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 5 data...</span>
                               </td>
@@ -549,8 +554,7 @@ $currentUser = getCurrentUser();
     function updateOverallTable() {
       const tbody = document.getElementById('overallTableBody');
       if (!currentData || currentData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4">No data available</td></tr>';
-        tbody.innerHTML = '<tr><td colspan="12" class="text-center text-muted py-4">No data available</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="13" class="text-center text-muted py-4">No data available</td></tr>';
         return;
       }
 
@@ -586,7 +590,6 @@ $currentUser = getCurrentUser();
         const highlightStyle = isCurrentUser ? 'background-color: rgba(13, 110, 253, 0.1); font-weight: 600;' : '';
         
         html += `
-          <tr data-player-id="${player.user_id || index}" class="${highlightClass}" style="transition: all 0.3s ease; ${highlightStyle}">
           <tr data-player-id="${player.user_id || index}" class="${highlightClass}" style="transition: all 0.3s ease; cursor: pointer; ${highlightStyle}" onclick="if(!event.target.closest('button')) showPlayerScorecardModal(${player.user_id})">
             <td><span class="rank-badge ${rankClass}">${rank}</span></td>
             <td>
@@ -608,6 +611,7 @@ $currentUser = getCurrentUser();
               <span class="fw-bold text-success">${totalScore}</span>
               <br><small class="text-muted">Scratch ${scratchTotal} + HDCP ${hdcpApplied}</small>
             </td>
+            <td><span class="badge bg-info">${hdcpApplied}</span></td>
             <td>${pinDiffDisplay}</td>
             <td>${avgScore}</td>
             <td>${gamesPlayed}</td>
@@ -648,7 +652,7 @@ $currentUser = getCurrentUser();
     function updateGameTable(gameNumber) {
       const tbody = document.getElementById(`game${gameNumber}TableBody`);
       if (!currentData || currentData.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted py-4">No data available for Game ${gameNumber}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted py-4">No data available for Game ${gameNumber}</td></tr>`;
         return;
       }
 
@@ -659,7 +663,7 @@ $currentUser = getCurrentUser();
       });
 
       if (gamePlayers.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted py-4">No scores available for Game ${gameNumber}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted py-4">No scores available for Game ${gameNumber}</td></tr>`;
         return;
       }
 
@@ -719,6 +723,7 @@ $currentUser = getCurrentUser();
               <span class="fw-bold text-success">${score}</span>
               <br><small class="text-muted">Scratch ${scratchScore} + HDCP ${hdcpApplied}</small>
             </td>
+            <td><span class="badge bg-info">${hdcpApplied}</span></td>
             <td>${pinDiffDisplay}</td>
             <td>${strikes}</td>
             <td>${spares}</td>

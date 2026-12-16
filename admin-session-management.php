@@ -833,6 +833,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                   <a href="<?php echo $session['game_mode'] === 'Solo' ? 'admin-score-monitoring-solo.php' : 'admin-score-monitoring-team.php'; ?>?session=<?php echo $session['session_id']; ?>" class="btn btn-info btn-sm" title="View Scores">
                               <i class="ti ti-chart-bar"></i>
                             </a>
+                                  <button type="button" class="btn btn-warning btn-sm" onclick="openHallOfFameModal(<?php echo $session['session_id']; ?>, '<?php echo htmlspecialchars($session['session_name'], ENT_QUOTES); ?>')" title="Venoms Champion's Legacy">
+                                    <i class="ti ti-trophy"></i>
+                                  </button>
                                   <button class="btn btn-secondary btn-sm" onclick="editSession(<?php echo $session['session_id']; ?>)" title="Edit Session">
                                     <i class="ti ti-edit"></i>
                                   </button>
@@ -1213,19 +1216,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
           <input type="hidden" id="hdcpSessionId">
           <div class="alert alert-info" id="hdcpStatusMessage">Configure a past-game evaluation window and review the calculated results.</div>
           <div class="row g-3 align-items-end mb-4">
-            <div class="col-md-3">
-              <label for="hdcpEvaluationStart" class="form-label">Evaluation start</label>
-              <input type="date" class="form-control" id="hdcpEvaluationStart">
+            <div class="col-md-4">
+              <label class="form-label">Evaluation method</label>
+              <input type="text" class="form-control" value="Latest 5 completed individual games" readonly>
             </div>
             <div class="col-md-3">
-              <label for="hdcpEvaluationEnd" class="form-label">Evaluation end</label>
-              <input type="date" class="form-control" id="hdcpEvaluationEnd">
-            </div>
-            <div class="col-md-2">
               <label for="hdcpThreshold" class="form-label">Total threshold</label>
               <input type="number" min="0" step="1" class="form-control" id="hdcpThreshold">
             </div>
-            <div class="col-md-2">
+            <div class="col-md-3">
               <label for="hdcpFreePins" class="form-label">Free pins / game</label>
               <input type="number" min="0" step="1" class="form-control" id="hdcpFreePins">
             </div>
@@ -1242,7 +1241,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
               <button type="button" class="btn btn-outline-primary btn-sm" onclick="evaluateHdcp()">Evaluate past scores</button>
             </div>
           </div>
-          <small class="form-text text-muted d-block mb-2">For Solo players, a saved non-zero player default is prefilled as the proposed HDCP. Otherwise, pins are calculated from the threshold. Duo/team awards use the threshold calculation. Review and approve every value before locking.</small>
+          <small class="form-text text-muted d-block mb-2">Each player is evaluated using their latest 5 completed individual games of this game mode across all sessions. Fewer than 5 games uses all available completed games of this mode. A saved non-zero player default is prefilled; otherwise, pins are calculated from the threshold. Review and approve every value before locking.</small>
           <div class="table-responsive">
             <table class="table table-sm table-striped align-middle">
               <thead>
@@ -1262,13 +1261,76 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
               </tbody>
             </table>
           </div>
-          <div class="d-flex justify-content-end mt-3">
+          <div class="d-flex justify-content-end gap-2 mt-3">
+            <button type="button" class="btn btn-outline-success" id="approveAllHdcpButton" onclick="approveAllHdcpAwards()" disabled>
+              Approve all
+            </button>
             <button type="button" class="btn btn-success" id="lockHdcpButton" onclick="lockHdcp()" disabled>
               Approve all above and lock HDCP
             </button>
           </div>
           <small class="form-text text-muted d-block mt-2">Every award must be approved before locking. Scores cannot be finalized for this session until HDCP is locked. Locked awards cannot be edited in this workflow; make changes before locking.</small>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Session Hall of Fame Modal -->
+  <div class="modal fade" id="hallOfFameModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">
+            <i class="ti ti-trophy me-2 text-warning"></i>
+            Venoms Champion's Legacy: <span id="hofSessionTitle">Session</span>
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <form id="hallOfFameForm" enctype="multipart/form-data" onsubmit="saveHallOfFame(event)">
+          <div class="modal-body">
+            <input type="hidden" id="hofSessionId" name="session_id">
+            <div class="row g-3">
+              <div class="col-md-6">
+                <div class="border rounded p-3 h-100">
+                  <div class="fw-semibold mb-2">1st Place — Champion</div>
+                  <input type="text" class="form-control form-control-sm mb-2" id="hofChampionName" name="champion_name" placeholder="Champion name">
+                  <input type="file" class="form-control form-control-sm mb-2" name="champion_photo" accept="image/*" onchange="previewHofImage(this, 'hofChampionPreview')">
+                  <img id="hofChampionPreview" src="" alt="Champion preview" class="img-fluid rounded border d-none" style="max-height: 140px; object-fit: cover; width: 100%;">
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="border rounded p-3 h-100">
+                  <div class="fw-semibold mb-2">2nd Place — Runner Up</div>
+                  <input type="text" class="form-control form-control-sm mb-2" id="hofRunnerUpName" name="runner_up_name" placeholder="Runner up name">
+                  <input type="file" class="form-control form-control-sm mb-2" name="runner_up_photo" accept="image/*" onchange="previewHofImage(this, 'hofRunnerUpPreview')">
+                  <img id="hofRunnerUpPreview" src="" alt="Runner up preview" class="img-fluid rounded border d-none" style="max-height: 140px; object-fit: cover; width: 100%;">
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="border rounded p-3 h-100">
+                  <div class="fw-semibold mb-2">3rd Place — 2nd Runner Up</div>
+                  <input type="text" class="form-control form-control-sm mb-2" id="hofSecondRunnerUpName" name="second_runner_up_name" placeholder="2nd runner up name">
+                  <input type="file" class="form-control form-control-sm mb-2" name="second_runner_up_photo" accept="image/*" onchange="previewHofImage(this, 'hofSecondRunnerUpPreview')">
+                  <img id="hofSecondRunnerUpPreview" src="" alt="2nd runner up preview" class="img-fluid rounded border d-none" style="max-height: 140px; object-fit: cover; width: 100%;">
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="border rounded p-3 h-100">
+                  <div class="fw-semibold mb-2">Group Photo</div>
+                  <input type="text" class="form-control form-control-sm mb-2" id="hofGroupCaption" name="group_caption" placeholder="Optional caption">
+                  <input type="file" class="form-control form-control-sm mb-2" name="group_photo" accept="image/*" onchange="previewHofImage(this, 'hofGroupPreview')">
+                  <img id="hofGroupPreview" src="" alt="Group preview" class="img-fluid rounded border d-none" style="max-height: 140px; object-fit: cover; width: 100%;">
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+            <button type="submit" class="btn btn-primary" id="saveHofBtn">
+              <i class="ti ti-device-floppy me-1"></i>Save Venoms Champion's Legacy
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
@@ -1307,8 +1369,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
       try {
         const result = await hdcpRequest('get_hdcp_awards', {session_id: sessionId});
         const session = result.session;
-        document.getElementById('hdcpEvaluationStart').value = session.hdcp_evaluation_start || '';
-        document.getElementById('hdcpEvaluationEnd').value = session.hdcp_evaluation_end || '';
         document.getElementById('hdcpThreshold').value = session.hdcp_threshold_total ?? '';
         document.getElementById('hdcpFreePins').value = session.hdcp_free_pins_per_game ?? '';
         renderHdcpAwards(result.awards, session.hdcp_status);
@@ -1320,10 +1380,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
     function renderHdcpAwards(awards, status) {
       const statusMessage = document.getElementById('hdcpStatusMessage');
+      const approveAllButton = document.getElementById('approveAllHdcpButton');
       const lockButton = document.getElementById('lockHdcpButton');
       const reopenButton = document.getElementById('reopenHdcpButton');
-      statusMessage.textContent = `HDCP status: ${status}. Thresholds use the full completed-score total in the selected date range. For Solo players, a non-zero saved player default is prefilled; locked awards require re-evaluation to change.`;
+      statusMessage.textContent = `HDCP status: ${status}. Each player is evaluated using their latest 5 completed individual games across all sessions. Saved player defaults are prefilled before approval.`;
       lockButton.disabled = status !== 'Approved';
+      if (approveAllButton) {
+        const hasApprovable = awards.some(a => a.decision !== 'Locked' && status !== 'Locked');
+        approveAllButton.disabled = !hasApprovable;
+      }
       reopenButton.hidden = status !== 'Locked';
       if (!awards.length) {
         document.getElementById('hdcpAwardsBody').innerHTML =
@@ -1334,7 +1399,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         const unit = `${award.subject_type}: ${award.label || award.subject_key}`;
         const disabled = award.decision === 'Locked' || status === 'Locked' ? 'disabled' : '';
         const actionLabel = award.decision === 'Approved' ? 'Update approval' : 'Approve';
-        return `<tr>
+        return `<tr data-handicap-id="${Number(award.handicap_id)}" data-decision="${escapeHdcpHtml(award.decision)}">
           <td>${escapeHdcpHtml(unit)}</td>
           <td>${Number(award.evaluation_total)}</td>
           <td>${Number(award.threshold_total)}</td>
@@ -1363,8 +1428,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
       }
       const values = {
         session_id: document.getElementById('hdcpSessionId').value,
-        evaluation_start: document.getElementById('hdcpEvaluationStart').value,
-        evaluation_end: document.getElementById('hdcpEvaluationEnd').value,
         threshold_total: document.getElementById('hdcpThreshold').value,
         free_pins_per_game: document.getElementById('hdcpFreePins').value
       };
@@ -1408,6 +1471,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
       }
     }
 
+    async function approveAllHdcpAwards() {
+      const approveAllButton = document.getElementById('approveAllHdcpButton');
+      const rows = Array.from(document.querySelectorAll('#hdcpAwardsBody tr[data-handicap-id]'))
+        .filter(row => row.dataset.decision !== 'Locked');
+      if (!rows.length) return;
+
+      const originalText = approveAllButton ? approveAllButton.textContent : 'Approve all';
+      if (approveAllButton) {
+        approveAllButton.disabled = true;
+        approveAllButton.textContent = 'Approving...';
+      }
+
+      try {
+        for (const row of rows) {
+          await hdcpRequest('approve_hdcp_award', {
+            handicap_id: row.dataset.handicapId,
+            hdcp_pins_per_game: row.querySelector('.hdcp-pins').value,
+            override_reason: row.querySelector('.hdcp-reason').value
+          });
+        }
+        showNotification(`Approved ${rows.length} HDCP award(s).`, 'success');
+        await refreshHdcpAwards();
+      } catch (error) {
+        showNotification(error.message, 'error');
+        await refreshHdcpAwards();
+      } finally {
+        if (approveAllButton) {
+          approveAllButton.textContent = originalText;
+        }
+      }
+    }
+
     async function lockHdcp() {
       try {
         const result = await hdcpRequest('lock_hdcp', {
@@ -1432,6 +1527,89 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         await refreshHdcpAwards();
       } catch (error) {
         showNotification(error.message, 'error');
+      }
+    }
+
+    function setHofPreview(imgId, filename) {
+      const img = document.getElementById(imgId);
+      if (!img) return;
+      if (filename) {
+        img.src = 'uploads/hall_of_fame/' + filename;
+        img.classList.remove('d-none');
+      } else {
+        img.src = '';
+        img.classList.add('d-none');
+      }
+    }
+
+    function previewHofImage(input, previewId) {
+      const img = document.getElementById(previewId);
+      if (!img) return;
+      if (input.files && input.files[0]) {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+          img.src = e.target.result;
+          img.classList.remove('d-none');
+        };
+        reader.readAsDataURL(input.files[0]);
+      }
+    }
+
+    async function openHallOfFameModal(sessionId, sessionName) {
+      document.getElementById('hofSessionId').value = sessionId;
+      document.getElementById('hofSessionTitle').textContent = sessionName || ('Session #' + sessionId);
+      document.getElementById('hallOfFameForm').reset();
+      document.getElementById('hofSessionId').value = sessionId;
+      setHofPreview('hofChampionPreview', null);
+      setHofPreview('hofRunnerUpPreview', null);
+      setHofPreview('hofSecondRunnerUpPreview', null);
+      setHofPreview('hofGroupPreview', null);
+
+      const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('hallOfFameModal'));
+      modal.show();
+
+      try {
+        const res = await fetch('ajax/hall-of-fame.php?action=get&session_id=' + encodeURIComponent(sessionId));
+        const json = await res.json();
+        if (json.success && json.data) {
+          const d = json.data;
+          document.getElementById('hofChampionName').value = d.champion_name || '';
+          document.getElementById('hofRunnerUpName').value = d.runner_up_name || '';
+          document.getElementById('hofSecondRunnerUpName').value = d.second_runner_up_name || '';
+          document.getElementById('hofGroupCaption').value = d.group_caption || '';
+          setHofPreview('hofChampionPreview', d.champion_photo);
+          setHofPreview('hofRunnerUpPreview', d.runner_up_photo);
+          setHofPreview('hofSecondRunnerUpPreview', d.second_runner_up_photo);
+          setHofPreview('hofGroupPreview', d.group_photo);
+        }
+      } catch (e) {
+        showNotification('Failed to load Venoms Champion\'s Legacy data', 'error');
+      }
+    }
+
+    async function saveHallOfFame(event) {
+      event.preventDefault();
+      const btn = document.getElementById('saveHofBtn');
+      const originalHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="ti ti-loader me-1"></i>Saving...';
+
+      try {
+        const formData = new FormData(document.getElementById('hallOfFameForm'));
+        formData.append('action', 'save');
+        const res = await fetch('ajax/hall-of-fame.php', { method: 'POST', body: formData });
+        const json = await res.json();
+        if (json.success) {
+          showNotification(json.message || 'Venoms Champion\'s Legacy saved', 'success');
+          bootstrap.Modal.getInstance(document.getElementById('hallOfFameModal')).hide();
+        } else {
+          showNotification(json.message || 'Failed to save Venoms Champion\'s Legacy', 'error');
+        }
+      } catch (e) {
+        showNotification('Error saving Venoms Champion\'s Legacy', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
       }
     }
 

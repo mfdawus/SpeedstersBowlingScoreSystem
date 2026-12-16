@@ -310,36 +310,63 @@ if ($sessionId) {
             $stmt->execute();
             $totalPlayers = $stmt->fetch(PDO::FETCH_ASSOC)['count'];
             
-            // Get players who played today (using session dates, Solo only)
-            $stmt = $pdo->prepare("
-              SELECT COUNT(DISTINCT gs.user_id) as count 
-              FROM game_scores gs
-              INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
-              WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
-            ");
-            $stmt->execute();
+            // Get players who played today (scoped to selected session when available)
+            if ($sessionId) {
+              $stmt = $pdo->prepare("
+                SELECT COUNT(DISTINCT gs.user_id) as count 
+                FROM game_scores gs
+                WHERE gs.session_id = ? AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute([$sessionId]);
+            } else {
+              $stmt = $pdo->prepare("
+                SELECT COUNT(DISTINCT gs.user_id) as count 
+                FROM game_scores gs
+                INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
+                WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute();
+            }
             $activeToday = $stmt->fetch(PDO::FETCH_ASSOC)['count'];
             $playersWithScores = $activeToday; // Set this variable for the card display
             
-            // Get average score today (using session dates, Solo only)
-            $stmt = $pdo->prepare("
-              SELECT AVG(gs.player_score) as avg_score 
-              FROM game_scores gs
-              INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
-              WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
-            ");
-            $stmt->execute();
+            // Get average score today (scoped to selected session when available)
+            if ($sessionId) {
+              $stmt = $pdo->prepare("
+                SELECT AVG(gs.player_score) as avg_score 
+                FROM game_scores gs
+                WHERE gs.session_id = ? AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute([$sessionId]);
+            } else {
+              $stmt = $pdo->prepare("
+                SELECT AVG(gs.player_score) as avg_score 
+                FROM game_scores gs
+                INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
+                WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute();
+            }
             $avgScoreToday = $stmt->fetch(PDO::FETCH_ASSOC)['avg_score'];
             $avgScoreToday = $avgScoreToday ? round($avgScoreToday, 1) : 0;
             
-            // Get total games played today (using session dates, Solo only)
-            $stmt = $pdo->prepare("
-              SELECT COUNT(*) as count 
-              FROM game_scores gs
-              INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
-              WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
-            ");
-            $stmt->execute();
+            // Get total games played today (scoped to selected session when available)
+            if ($sessionId) {
+              $stmt = $pdo->prepare("
+                SELECT COUNT(*) as count 
+                FROM game_scores gs
+                WHERE gs.session_id = ? AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute([$sessionId]);
+            } else {
+              $stmt = $pdo->prepare("
+                SELECT COUNT(*) as count 
+                FROM game_scores gs
+                INNER JOIN game_sessions sess ON gs.session_id = sess.session_id
+                WHERE DATE(sess.session_date) = CURDATE() AND gs.status = 'Completed' AND gs.game_mode = 'Solo'
+              ");
+              $stmt->execute();
+            }
             $gamesToday = $stmt->fetch(PDO::FETCH_ASSOC)['count'];
             
             // Get yesterday's stats for comparison (using session dates, Solo only)
@@ -465,73 +492,48 @@ if ($sessionId) {
                         try {
                           $pdo = getDBConnection();
                           
-                          // Get session dates with score counts (Solo sessions only)
+                          // Get Solo sessions individually so multiple sessions on the same date appear separately
                           $stmt = $pdo->prepare("
                             SELECT 
+                              gs.session_id,
+                              gs.session_name,
                               DATE(gs.session_date) as match_date,
-                              COUNT(DISTINCT gs.session_id) as session_count,
                               COUNT(gsc.score_id) as score_count
                             FROM game_sessions gs
                             LEFT JOIN game_scores gsc ON gs.session_id = gsc.session_id AND gsc.status = 'Completed'
                             WHERE (gs.status = 'Active' OR gs.status = 'Completed') AND gs.game_mode = 'Solo'
-                            GROUP BY DATE(gs.session_date)
-                            ORDER BY gs.session_date DESC
+                            GROUP BY gs.session_id, gs.session_name, gs.session_date
+                            ORDER BY gs.session_date DESC, gs.created_at DESC
                           ");
                           $stmt->execute();
-                          $sessionDates = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                          
-                          // Debug: Log the dates found
-                          error_log("Found " . count($sessionDates) . " session dates: " . json_encode($sessionDates));
-                          
-                          // Check for active session first
-                          $activeSessionDate = null;
-                          $stmt = $pdo->prepare("
-                            SELECT DATE(session_date) as match_date
-                            FROM game_sessions 
-                            WHERE DATE(session_date) = CURDATE() AND status = 'Active' AND game_mode = 'Solo'
-                            ORDER BY started_at DESC
-                            LIMIT 1
-                          ");
-                          $stmt->execute();
-                          $activeSession = $stmt->fetch(PDO::FETCH_ASSOC);
-                          
-                          $selectedDate = null;
-                          $selectedDateInfo = null;
-                          
-                          if ($activeSession) {
-                            $activeSessionDate = $activeSession['match_date'];
-                            // Find the active session in our dates list
-                            foreach ($sessionDates as $date) {
-                              if ($date['match_date'] === $activeSessionDate) {
-                                $selectedDateInfo = $date;
-                                $selectedDate = $date['match_date'];
-                                break;
-                              }
+                          $sessionList = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+                          $selectedSessionId = $sessionId ? (int)$sessionId : null;
+                          if (!$selectedSessionId && !empty($sessionList)) {
+                            // Prefer active session today, otherwise most recent session
+                            $stmt = $pdo->prepare("
+                              SELECT session_id
+                              FROM game_sessions 
+                              WHERE DATE(session_date) = CURDATE() AND status = 'Active' AND game_mode = 'Solo'
+                              ORDER BY started_at DESC
+                              LIMIT 1
+                            ");
+                            $stmt->execute();
+                            $activeRow = $stmt->fetch(PDO::FETCH_ASSOC);
+                            $selectedSessionId = $activeRow ? (int)$activeRow['session_id'] : (int)$sessionList[0]['session_id'];
+                          }
+
+                          if (!empty($sessionList)) {
+                            foreach ($sessionList as $sessItem) {
+                              $sid = (int)$sessItem['session_id'];
+                              $formattedDate = date('M j, Y', strtotime($sessItem['match_date']));
+                              $scoreInfo = $sessItem['score_count'] > 0 ? " ({$sessItem['score_count']} scores)" : " (no scores)";
+                              $label = $formattedDate . ' — ' . htmlspecialchars($sessItem['session_name']) . $scoreInfo;
+                              $isSelected = ($selectedSessionId === $sid) ? ' selected' : '';
+                              echo '<option value="' . htmlspecialchars($sessItem['match_date']) . '" data-session-id="' . $sid . '"' . $isSelected . '>' . $label . '</option>';
                             }
-                          }
-                          
-                          // If no active session found, select the most recent date
-                          if (!$selectedDateInfo && !empty($sessionDates)) {
-                            $selectedDateInfo = $sessionDates[0];
-                            $selectedDate = $sessionDates[0]['match_date'];
-                          }
-                          
-                          // Display selected date first
-                          if ($selectedDateInfo) {
-                            $formattedDate = date('M j, Y', strtotime($selectedDateInfo['match_date']));
-                            $scoreInfo = $selectedDateInfo['score_count'] > 0 ? " ({$selectedDateInfo['score_count']} scores)" : " (no scores)";
-                            echo '<option value="' . $selectedDateInfo['match_date'] . '" selected>' . $formattedDate . $scoreInfo . '</option>';
                           } else {
                             echo '<option value="today" selected>Today</option>';
-                          }
-                          
-                          // Add other dates (excluding the selected date)
-                          foreach ($sessionDates as $date) {
-                            if ($date['match_date'] !== $selectedDate) {
-                              $formattedDate = date('M j, Y', strtotime($date['match_date']));
-                              $scoreInfo = $date['score_count'] > 0 ? " ({$date['score_count']} scores)" : " (no scores)";
-                              echo '<option value="' . $date['match_date'] . '">' . $formattedDate . $scoreInfo . '</option>';
-                            }
                           }
                           
                           // Add "All Time" option
@@ -815,20 +817,36 @@ if ($sessionId) {
                                   $allPlayers = getSessionParticipantsForScoring($sessionId);
                                   
                                   if (!empty($allPlayers)): 
-                                    // Get all Game 1 scores for today in one query (Solo only)
-                                    $stmt = $pdo->prepare("
-                                      SELECT 
-                                          user_id,
-                                          player_score,
-                                          strikes,
-                                          spares,
-                                          open_frames,
-                                          created_at
-                                      FROM game_scores 
-                                      WHERE game_number = 1 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
-                                      ORDER BY user_id, created_at DESC
-                                    ");
-                                    $stmt->execute();
+                                    // Get all Game 1 scores for this session (Solo only)
+                                    if ($sessionId) {
+                                      $stmt = $pdo->prepare("
+                                        SELECT 
+                                            user_id,
+                                            player_score,
+                                            strikes,
+                                            spares,
+                                            open_frames,
+                                            created_at
+                                        FROM game_scores 
+                                        WHERE game_number = 1 AND status = 'Completed' AND game_mode = 'Solo' AND session_id = ?
+                                        ORDER BY user_id, created_at DESC
+                                      ");
+                                      $stmt->execute([$sessionId]);
+                                    } else {
+                                      $stmt = $pdo->prepare("
+                                        SELECT 
+                                            user_id,
+                                            player_score,
+                                            strikes,
+                                            spares,
+                                            open_frames,
+                                            created_at
+                                        FROM game_scores 
+                                        WHERE game_number = 1 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
+                                        ORDER BY user_id, created_at DESC
+                                      ");
+                                      $stmt->execute();
+                                    }
                                     $allGame1Scores = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                     
                                     // Group by user_id (keep most recent)
@@ -997,19 +1015,35 @@ if ($sessionId) {
                                   if (!empty($allPlayers)): 
                                     foreach ($allPlayers as $player):
                                       // Get Game 2 score for this player (today only, Solo only)
-                                      $stmt = $pdo->prepare("
-                                        SELECT 
-                                            player_score,
-                                            strikes,
-                                            spares,
-                                            open_frames,
-                                            created_at
-                                        FROM game_scores 
-                                        WHERE user_id = ? AND game_number = 2 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
-                                        ORDER BY created_at DESC
-                                        LIMIT 1
-                                      ");
-                                      $stmt->execute([$player['user_id']]);
+                                      if ($sessionId) {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 2 AND status = 'Completed' AND game_mode = 'Solo' AND session_id = ?
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id'], $sessionId]);
+                                      } else {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 2 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id']]);
+                                      }
                                       $score = $stmt->fetch(PDO::FETCH_ASSOC);
                                 ?>
                                     <tr data-player-id="<?php echo $player['user_id']; ?>">
@@ -1166,19 +1200,35 @@ if ($sessionId) {
                                   if (!empty($allPlayers)): 
                                     foreach ($allPlayers as $player):
                                       // Get Game 3 score for this player (today only, Solo only)
-                                      $stmt = $pdo->prepare("
-                                        SELECT 
-                                            player_score,
-                                            strikes,
-                                            spares,
-                                            open_frames,
-                                            created_at
-                                        FROM game_scores 
-                                        WHERE user_id = ? AND game_number = 3 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
-                                        ORDER BY created_at DESC
-                                        LIMIT 1
-                                      ");
-                                      $stmt->execute([$player['user_id']]);
+                                      if ($sessionId) {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 3 AND status = 'Completed' AND game_mode = 'Solo' AND session_id = ?
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id'], $sessionId]);
+                                      } else {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 3 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id']]);
+                                      }
                                       $score = $stmt->fetch(PDO::FETCH_ASSOC);
                                 ?>
                                     <tr data-player-id="<?php echo $player['user_id']; ?>">
@@ -1335,19 +1385,35 @@ if ($sessionId) {
                                   if (!empty($allPlayers)): 
                                     foreach ($allPlayers as $player):
                                       // Get Game 4 score for this player (today only, Solo only)
-                                      $stmt = $pdo->prepare("
-                                        SELECT 
-                                            player_score,
-                                            strikes,
-                                            spares,
-                                            open_frames,
-                                            created_at
-                                        FROM game_scores 
-                                        WHERE user_id = ? AND game_number = 4 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
-                                        ORDER BY created_at DESC
-                                        LIMIT 1
-                                      ");
-                                      $stmt->execute([$player['user_id']]);
+                                      if ($sessionId) {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 4 AND status = 'Completed' AND game_mode = 'Solo' AND session_id = ?
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id'], $sessionId]);
+                                      } else {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 4 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id']]);
+                                      }
                                       $score = $stmt->fetch(PDO::FETCH_ASSOC);
                                 ?>
                                     <tr data-player-id="<?php echo $player['user_id']; ?>">
@@ -1504,19 +1570,35 @@ if ($sessionId) {
                                   if (!empty($allPlayers)): 
                                     foreach ($allPlayers as $player):
                                       // Get Game 5 score for this player (today only, Solo only)
-                                      $stmt = $pdo->prepare("
-                                        SELECT 
-                                            player_score,
-                                            strikes,
-                                            spares,
-                                            open_frames,
-                                            created_at
-                                        FROM game_scores 
-                                        WHERE user_id = ? AND game_number = 5 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
-                                        ORDER BY created_at DESC
-                                        LIMIT 1
-                                      ");
-                                      $stmt->execute([$player['user_id']]);
+                                      if ($sessionId) {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 5 AND status = 'Completed' AND game_mode = 'Solo' AND session_id = ?
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id'], $sessionId]);
+                                      } else {
+                                        $stmt = $pdo->prepare("
+                                          SELECT 
+                                              player_score,
+                                              strikes,
+                                              spares,
+                                              open_frames,
+                                              created_at
+                                          FROM game_scores 
+                                          WHERE user_id = ? AND game_number = 5 AND status = 'Completed' AND game_mode = 'Solo' AND DATE(created_at) = CURDATE()
+                                          ORDER BY created_at DESC
+                                          LIMIT 1
+                                        ");
+                                        $stmt->execute([$player['user_id']]);
+                                      }
                                       $score = $stmt->fetch(PDO::FETCH_ASSOC);
                                 ?>
                                     <tr data-player-id="<?php echo $player['user_id']; ?>">
@@ -2322,7 +2404,7 @@ if ($sessionId) {
         }
       };
       
-      xhr.send('action=get_players_data&selected_date=' + encodeURIComponent(selectedDate) + '&session_type=Solo&t=' + Date.now());
+      xhr.send(buildPlayersDataQuery(selectedDate));
     }
 
     function updateTablesGentle(players, selectedDate) {
@@ -2430,7 +2512,7 @@ if ($sessionId) {
         }
       };
       
-      xhr.send('action=get_players_data&selected_date=' + encodeURIComponent(selectedDate) + '&session_type=Solo&t=' + Date.now());
+      xhr.send(buildPlayersDataQuery(selectedDate));
     }
 
     function updatePlayerRowInTable(tableId, playerData, gameNumber = null) {
@@ -3350,6 +3432,31 @@ if ($sessionId) {
     // Flag to prevent unnecessary refreshes during save operations
     let isSavingScore = false;
     
+    const INITIAL_SESSION_ID = <?php echo $sessionId ? (int)$sessionId : 'null'; ?>;
+    const INITIAL_SESSION_DATE = <?php echo ($currentSession && !empty($currentSession['session_date'])) ? json_encode(date('Y-m-d', strtotime($currentSession['session_date']))) : 'null'; ?>;
+
+    function resolveSessionIdForDate(selectedDate) {
+      if (selectedDate === 'all') return null;
+      const dateFilter = document.getElementById('dateFilter');
+      if (dateFilter && dateFilter.selectedIndex >= 0) {
+        const opt = dateFilter.options[dateFilter.selectedIndex];
+        const optSid = opt ? opt.getAttribute('data-session-id') : null;
+        if (optSid) return optSid;
+      }
+      if (!INITIAL_SESSION_ID) return null;
+      if (selectedDate === 'today' || (INITIAL_SESSION_DATE && selectedDate === INITIAL_SESSION_DATE)) {
+        return INITIAL_SESSION_ID;
+      }
+      return null;
+    }
+
+    function buildPlayersDataQuery(selectedDate) {
+      let qs = 'action=get_players_data&selected_date=' + encodeURIComponent(selectedDate) + '&session_type=Solo&t=' + Date.now();
+      const sid = resolveSessionIdForDate(selectedDate);
+      if (sid) qs += '&session_id=' + encodeURIComponent(sid);
+      return qs;
+    }
+
     function refreshDataStable(selectedDate, forceRefresh = false) {
       console.log('=== REFRESH DATA STABLE ===');
       console.log('Selected date:', selectedDate);
@@ -3407,7 +3514,7 @@ if ($sessionId) {
         }
       };
       
-      xhr.send('action=get_players_data&selected_date=' + encodeURIComponent(selectedDate) + '&session_type=Solo&t=' + Date.now());
+      xhr.send(buildPlayersDataQuery(selectedDate));
     }
     
     function loadDataForDateFilter(selectedDate) {
@@ -3475,7 +3582,7 @@ if ($sessionId) {
         }
       };
       
-      xhr.send('action=get_players_data&selected_date=' + encodeURIComponent(selectedDate) + '&session_type=Solo&t=' + Date.now());
+      xhr.send(buildPlayersDataQuery(selectedDate));
     }
     
     function updateTablesWithData(players, selectedDate = 'today') {
@@ -3660,6 +3767,8 @@ if ($sessionId) {
         formData.append('action', 'get_players_data');
         formData.append('selected_date', selectedDate);
         formData.append('session_type', 'Solo');
+        const sid = resolveSessionIdForDate(selectedDate);
+        if (sid) formData.append('session_id', sid);
         
         fetch('ajax/session-management.php', {
           method: 'POST',

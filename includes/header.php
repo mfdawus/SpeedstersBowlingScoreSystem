@@ -85,3 +85,4 @@ if (isset($_SESSION['user_id'])) {
   </nav>
 </header>
 <!--  Header End -->
+<?php include __DIR__ . '/lane-vote-reminder.php'; ?>
