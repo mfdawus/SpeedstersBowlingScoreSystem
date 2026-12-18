@@ -29,11 +29,13 @@ try {
     
     // Define actions that require admin access
     $adminActions = [
+        'create', 'start', 'end', 'cancel', 'pause', 'restart',
         'create_session', 'start_session', 'end_session', 'cancel_session', 'pause_session', 'restart_session',
         'add_score', 'save_multiple_scores', 'get_team_data', 'get_teams', 'create_team_session',
         'auto_assign_remaining', 'lock_assignment', 'update_lane_config', 'update_player_lane',
+        'get_session_lane_setup', 'save_session_lane_setup',
         'get_hdcp_awards', 'save_hdcp_config', 'evaluate_hdcp',
-        'approve_hdcp_award', 'lock_hdcp', 'reopen_hdcp'
+        'approve_hdcp_award', 'lock_hdcp', 'reopen_hdcp', 'reset_session_timer'
     ];
     
     // Check if user is admin for admin-only actions
@@ -42,6 +44,7 @@ try {
     }
     
     require_once __DIR__ . '/../includes/session-management.php';
+    require_once __DIR__ . '/../includes/team-management.php';
     
     // Fallback function for direct score saving
     function saveScoreDirectly($userId, $gameNumber, $playerScore, $strikes, $spares, $openFrames, $laneNumber, $gameMode, $sessionId = null) {
@@ -472,12 +475,12 @@ case 'get_players_data':
             ");
             $sessionStmt->execute([$sessionType]);
         } else {
-            // Get session for specific date
+            // Get session for specific date (prefer Active, then Completed, exclude Cancelled)
             $sessionStmt = $pdo->prepare("
                 SELECT session_id 
                 FROM game_sessions 
-                WHERE DATE(session_date) = ? AND game_mode = ? 
-                ORDER BY created_at DESC 
+                WHERE DATE(session_date) = ? AND game_mode = ? AND status IN ('Active', 'Completed')
+                ORDER BY (status = 'Active') DESC, created_at DESC 
                 LIMIT 1
             ");
             $sessionStmt->execute([$selectedDate, $sessionType]);
@@ -686,33 +689,36 @@ case 'get_players_data':
     $processTime = (microtime(true) - $processStart) * 1000;
     $totalTime = (microtime(true) - $startTime) * 1000;
     
-    // Find the session for the selected date
+    // Resolve session metadata from the exact session we loaded players/scores for
     $sessionId = null;
-    if ($selectedDate !== 'all') {
-        $targetDate = ($selectedDate === 'today') ? date('Y-m-d') : $selectedDate;
-        $stmt = $pdo->prepare("
-        SELECT session_id, session_name, hdcp_status
-            FROM game_sessions 
-        WHERE DATE(session_date) = ? AND game_mode = ? AND (status = 'Active' OR status = 'Completed')
-            ORDER BY created_at DESC 
-            LIMIT 1
-        ");
-        $stmt->execute([$targetDate, $sessionType]);
-        $session = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($session) {
-            $sessionId = $session['session_id'];
-        $sessionHdcpStatus = $session['hdcp_status'];
-        }
-    }
-    
-    // Get session name if we have a session_id
     $sessionName = null;
-    if ($sessionId) {
-        $stmt = $pdo->prepare("SELECT session_name FROM game_sessions WHERE session_id = ?");
-        $stmt->execute([$sessionId]);
-        $sessionData = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($sessionData) {
-            $sessionName = $sessionData['session_name'];
+    $sessionHdcpStatus = 'Disabled';
+    if ($selectedDate !== 'all') {
+        if (!empty($activeSession['session_id'])) {
+            $sessionId = (int)$activeSession['session_id'];
+            $stmt = $pdo->prepare("SELECT session_id, session_name, hdcp_status FROM game_sessions WHERE session_id = ? LIMIT 1");
+            $stmt->execute([$sessionId]);
+            $session = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($session) {
+                $sessionName = $session['session_name'];
+                $sessionHdcpStatus = $session['hdcp_status'] ?? 'Disabled';
+            }
+        } else {
+            $targetDate = ($selectedDate === 'today') ? date('Y-m-d') : $selectedDate;
+            $stmt = $pdo->prepare("
+                SELECT session_id, session_name, hdcp_status
+                FROM game_sessions 
+                WHERE DATE(session_date) = ? AND game_mode = ? AND status IN ('Active', 'Completed')
+                ORDER BY (status = 'Active') DESC, created_at DESC 
+                LIMIT 1
+            ");
+            $stmt->execute([$targetDate, $sessionType]);
+            $session = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($session) {
+                $sessionId = (int)$session['session_id'];
+                $sessionName = $session['session_name'];
+                $sessionHdcpStatus = $session['hdcp_status'] ?? 'Disabled';
+            }
         }
     }
     
@@ -724,6 +730,7 @@ case 'get_players_data':
         'session_name' => $sessionName,
         'session_hdcp_status' => $sessionHdcpStatus ?? 'Disabled',
         'team_hdcp_totals' => $teamHdcpTotals,
+        'team_logos' => getTeamLogoMap(),
         'debug' => [
             'query1_time' => round($query1Time, 2),
             'query2_time' => round($query2Time, 2),
@@ -762,15 +769,20 @@ case 'get_players_data':
                 $spares = $scoreData['spares'] ?? 0;
                 $openFrames = $scoreData['open_frames'] ?? 0;
                 
-                if (!$userId || !$gameNumber || !$playerScore) {
-                    $errors[] = "Missing data for user $userId";
+                if (!$userId || !$gameNumber || !is_numeric($playerScore) || (int)$playerScore < 0) {
+                    $errors[] = "Missing or invalid data for user $userId";
                     continue;
                 }
                 
-                if (addScoreToSession($sessionId, $userId, $gameNumber, $playerScore, $strikes, $spares, $openFrames, null, $gameMode)) {
-                    $savedCount++;
-                } else {
-                    $errors[] = "Failed to save score for user $userId";
+                try {
+                    if (addScoreToSession($sessionId, $userId, $gameNumber, (int)$playerScore, (int)$strikes, (int)$spares, (int)$openFrames, null, $gameMode)) {
+                        $savedCount++;
+                    } else {
+                        $errors[] = "Failed to save score for user $userId";
+                    }
+                } catch (Exception $e) {
+                    $errors[] = $e->getMessage();
+                    break;
                 }
             }
             
@@ -831,7 +843,46 @@ case 'get_players_data':
         case 'draw_random_lane':
             $sessionId = $_POST['session_id'] ?? null;
             if (!$sessionId) { $response['message'] = 'Missing session_id'; break; }
-            $response = assignLaneToParticipant($sessionId, $_SESSION['user_id']);
+            $targetUserId = isset($_POST['target_user_id']) && is_numeric($_POST['target_user_id'])
+                ? (int)$_POST['target_user_id']
+                : null;
+            if ($targetUserId && $targetUserId !== (int)$_SESSION['user_id']) {
+                $isAdminUser = isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'Admin';
+                $response = assignLaneForTeamMember($sessionId, (int)$_SESSION['user_id'], $targetUserId, $isAdminUser);
+            } else {
+                $response = assignLaneToParticipant($sessionId, $_SESSION['user_id']);
+            }
+            break;
+
+        case 'draw_team_lane':
+            $sessionId = $_POST['session_id'] ?? null;
+            if (!$sessionId) { $response['message'] = 'Missing session_id'; break; }
+            $isAdminUser = isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'Admin';
+            $response = assignLaneForWholeTeam($sessionId, (int)$_SESSION['user_id'], $isAdminUser);
+            break;
+
+        case 'get_session_lane_setup':
+            $sessionId = isset($_POST['session_id']) ? (int)$_POST['session_id'] : 0;
+            if (!$sessionId) { $response['message'] = 'Missing session_id'; break; }
+            $setup = getSessionLaneSetup($sessionId);
+            if (!$setup) { $response['message'] = 'Session not found'; break; }
+            $response = ['success' => true, 'setup' => $setup];
+            break;
+
+        case 'save_session_lane_setup':
+            $sessionId = isset($_POST['session_id']) ? (int)$_POST['session_id'] : 0;
+            if (!$sessionId) { $response['message'] = 'Missing session_id'; break; }
+            $laneMode = $_POST['lane_selection_mode'] ?? 'player_spin';
+            $reps = json_decode($_POST['team_representatives'] ?? '{}', true);
+            $rigged = json_decode($_POST['rigged_lanes'] ?? '{}', true);
+            if (!is_array($reps)) $reps = [];
+            if (!is_array($rigged)) $rigged = [];
+            saveSessionLaneSetup($sessionId, $laneMode, $reps, $rigged);
+            $response = [
+                'success' => true,
+                'message' => 'Lane mode, team representatives, and pre-vote lane targets saved.',
+                'setup' => getSessionLaneSetup($sessionId),
+            ];
             break;
 
         case 'auto_assign_remaining':
@@ -902,7 +953,8 @@ case 'get_players_data':
             
         case 'update_player_lane':
             $userId = $_POST['user_id'] ?? null;
-            $laneNumber = $_POST['lane_number'] ?? null;
+            $rawLane = $_POST['lane_number'] ?? null;
+            $laneNumber = ($rawLane === '' || $rawLane === null) ? null : (int)$rawLane;
             $sessionId = $_POST['session_id'] ?? null;
             
             error_log("Lane update request - User ID: $userId, Lane Number: $laneNumber, Session ID: $sessionId");
@@ -1044,6 +1096,7 @@ case 'get_players_data':
             
             try {
                 require_once __DIR__ . '/../includes/session-management.php';
+    require_once __DIR__ . '/../includes/team-management.php';
                 $availableLanes = getAvailableLanes($sessionId);
                 $response = ['success' => true, 'lanes' => $availableLanes];
             } catch (Exception $e) {

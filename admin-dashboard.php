@@ -431,8 +431,18 @@ $activeSession = getActiveSession();
                           🏆 <?php echo $activeSession['players_played']; ?> played today
                         </small>
                       </div>
-                      <div class="ms-3">
-                        <a href="admin-score-monitoring-solo.php?session=<?php echo $activeSession['session_id']; ?>" class="btn btn-warning btn-sm me-2">
+                      <div class="ms-3 d-flex flex-wrap gap-2">
+                        <a href="admin-session-management.php?session=<?php echo (int)$activeSession['session_id']; ?>" class="btn btn-outline-primary btn-sm" title="Manage HDCP, Players, Lanes &amp; Details">
+                          <i class="ti ti-settings me-1"></i>Manage
+                        </a>
+                        <?php
+                        $activeScoreUrl = match($activeSession['game_mode'] ?? 'Solo') {
+                          'Team' => 'admin-score-monitoring-team.php',
+                          'Doubles' => 'admin-score-monitoring-doubles.php',
+                          default => 'admin-score-monitoring-solo.php'
+                        };
+                        ?>
+                        <a href="<?php echo $activeScoreUrl; ?>?session=<?php echo (int)$activeSession['session_id']; ?>" class="btn btn-warning btn-sm">
                           <i class="ti ti-edit me-1"></i>Enter Scores
                         </a>
                         <button class="btn btn-danger btn-sm" onclick="endSession(<?php echo $activeSession['session_id']; ?>)">
@@ -497,20 +507,30 @@ $activeSession = getActiveSession();
                               <span class="badge <?php echo $statusClass; ?>"><?php echo $session['status']; ?></span>
                             </td>
                             <td>
-                              <?php if ($session['status'] === 'Scheduled'): ?>
-                                <button class="btn btn-success btn-sm" onclick="startSession(<?php echo $session['session_id']; ?>)">
-                                  <i class="ti ti-play me-1"></i>Start
-                                </button>
-                              <?php elseif ($session['status'] === 'Active'): ?>
-                                <a href="<?php echo $session['game_mode'] === 'Solo' ? 'admin-score-monitoring-solo.php' : 'admin-score-monitoring-team.php'; ?>?session=<?php echo $session['session_id']; ?>" class="btn btn-warning btn-sm">
-                                  <i class="ti ti-edit me-1"></i>Enter Scores
+                              <div class="d-flex flex-wrap gap-1 align-items-center">
+                                <?php if ($session['status'] === 'Scheduled'): ?>
+                                  <button class="btn btn-success btn-sm" onclick="startSession(<?php echo $session['session_id']; ?>)">
+                                    <i class="ti ti-play me-1"></i>Start
+                                  </button>
+                                <?php elseif ($session['status'] === 'Active'): ?>
+                                  <?php
+                                  $sessionScoreUrl = match($session['game_mode'] ?? 'Solo') {
+                                    'Team' => 'admin-score-monitoring-team.php',
+                                    'Doubles' => 'admin-score-monitoring-doubles.php',
+                                    default => 'admin-score-monitoring-solo.php'
+                                  };
+                                  ?>
+                                  <a href="<?php echo $sessionScoreUrl; ?>?session=<?php echo (int)$session['session_id']; ?>" class="btn btn-warning btn-sm">
+                                    <i class="ti ti-edit me-1"></i>Enter Scores
+                                  </a>
+                                  <button class="btn btn-danger btn-sm" onclick="endSession(<?php echo $session['session_id']; ?>)">
+                                    <i class="ti ti-stop me-1"></i>End Session
+                                  </button>
+                                <?php endif; ?>
+                                <a href="admin-session-management.php?session=<?php echo (int)$session['session_id']; ?>" class="btn btn-outline-primary btn-sm" title="Manage HDCP, Players, Lanes &amp; Details">
+                                  <i class="ti ti-settings me-1"></i>Manage
                                 </a>
-                                <button class="btn btn-danger btn-sm" onclick="endSession(<?php echo $session['session_id']; ?>)" style="margin-left: 5px;">
-                                  <i class="ti ti-stop me-1"></i>End Session
-                                </button>
-                              <?php else: ?>
-                                <span class="text-muted">-</span>
-                              <?php endif; ?>
+                              </div>
                             </td>
                           </tr>
                         <?php endforeach; ?>
@@ -2225,12 +2245,13 @@ $activeSession = getActiveSession();
             <div class="row">
               <div class="col-md-6">
                 <div class="mb-3">
-                  <label for="laneSelectionOpen" class="form-label">Lane Selection</label>
-                  <select class="form-select" id="laneSelectionOpen" name="lane_selection_open">
-                    <option value="1">Open (players can choose)</option>
-                    <option value="0">Closed (admin assigns only)</option>
+                  <label for="laneSelectionMode" class="form-label">Lane Selection</label>
+                  <select class="form-select" id="laneSelectionMode" name="lane_selection_mode">
+                    <option value="player_spin">Player Spin Wheel (players spin themselves)</option>
+                    <option value="admin_auto">Admin Auto-Assign (admin assigns lanes)</option>
+                    <option value="team_rep_spin">Team Representative Spin (chosen rep spins for team)</option>
                   </select>
-                  <small class="form-text text-muted">Allow players to select their preferred lane</small>
+                  <small class="form-text text-muted">Choose how lanes are assigned for this session</small>
                 </div>
               </div>
               <div class="col-md-6">

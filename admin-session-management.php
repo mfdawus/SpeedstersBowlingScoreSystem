@@ -29,6 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 'lanes_count' => $_POST['lanes_count'] ?? 8,
                 'players_per_lane' => $_POST['players_per_lane'] ?? 4,
                 'lane_selection_open' => $_POST['lane_selection_open'] ?? 1,
+                'lane_selection_mode' => $_POST['lane_selection_mode'] ?? null,
                 'assignment_locked' => $_POST['assignment_locked'] ?? 0,
                 'available_lanes' => $_POST['available_lanes'] ?? null
             ];
@@ -92,6 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 'lanes_count' => $_POST['lanes_count'] ?? 8,
                 'players_per_lane' => $_POST['players_per_lane'] ?? 4,
                 'lane_selection_open' => $_POST['lane_selection_open'] ?? 1,
+                'lane_selection_mode' => $_POST['lane_selection_mode'] ?? null,
                 'assignment_locked' => $_POST['assignment_locked'] ?? 0,
                 'available_lanes' => $_POST['available_lanes'] ?? null
             ];
@@ -551,7 +553,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     </div>
                   </div>
                   <div class="d-flex gap-2">
-                    <a href="admin-score-monitoring-solo.php" class="btn btn-warning action-btn">
+                    <?php
+                    $activeMonitoringUrl = match($activeSession['game_mode'] ?? 'Solo') {
+                      'Team' => 'admin-score-monitoring-team.php',
+                      'Doubles' => 'admin-score-monitoring-doubles.php',
+                      default => 'admin-score-monitoring-solo.php'
+                    };
+                    ?>
+                    <a href="<?php echo $activeMonitoringUrl; ?>?session=<?php echo (int)$activeSession['session_id']; ?>" class="btn btn-warning action-btn">
                       <i class="ti ti-edit me-2"></i>Enter Scores
                     </a>
                     <button class="btn btn-info action-btn" onclick="resetSessionTimer(<?php echo $activeSession['session_id']; ?>)">
@@ -740,7 +749,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         </small>
               </div>
                       <div class="ms-3">
-                        <a href="admin-score-monitoring-solo.php?session=<?php echo $activeSession['session_id']; ?>" class="btn btn-warning btn-sm me-2">
+                        <a href="<?php echo $activeMonitoringUrl; ?>?session=<?php echo (int)$activeSession['session_id']; ?>" class="btn btn-warning btn-sm me-2">
                           <i class="ti ti-edit me-1"></i>Enter Scores
                         </a>
                         <button class="btn btn-danger btn-sm" onclick="endSession(<?php echo $activeSession['session_id']; ?>)">
@@ -809,6 +818,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             <button class="btn btn-outline-success btn-sm" onclick="manageHandicap(<?php echo $session['session_id']; ?>)" title="Configure and approve HDCP">
                               <i class="ti ti-bowling"></i> HDCP
                             </button>
+                            <button class="btn btn-outline-primary btn-sm" onclick="openLaneSetupModal(<?php echo (int)$session['session_id']; ?>)" title="Configure Lane Mode, Team Representatives &amp; Pre-Vote Lane Targets">
+                              <i class="ti ti-target"></i> Lanes
+                            </button>
                             <?php if ($session['status'] === 'Scheduled'): ?>
                                   <a href="select-participants.php?session_id=<?php echo $session['session_id']; ?>" class="btn btn-primary btn-sm" title="Select Participants">
                                     <i class="ti ti-users"></i>
@@ -820,7 +832,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     <i class="ti ti-edit"></i>
                                   </button>
                                 <?php elseif ($session['status'] === 'Active'): ?>
-                                  <a href="<?php echo $session['game_mode'] === 'Solo' ? 'admin-score-monitoring-solo.php' : 'admin-score-monitoring-team.php'; ?>?session=<?php echo $session['session_id']; ?>" class="btn btn-warning btn-sm" title="Enter Scores">
+                                  <?php
+                                  $rowScoreUrl = match($session['game_mode'] ?? 'Solo') {
+                                    'Team' => 'admin-score-monitoring-team.php',
+                                    'Doubles' => 'admin-score-monitoring-doubles.php',
+                                    default => 'admin-score-monitoring-solo.php'
+                                  };
+                                  ?>
+                                  <a href="<?php echo $rowScoreUrl; ?>?session=<?php echo (int)$session['session_id']; ?>" class="btn btn-warning btn-sm" title="Enter Scores">
                               <i class="ti ti-edit"></i>
                             </a>
                                   <a href="select-participants.php?session_id=<?php echo $session['session_id']; ?>" class="btn btn-primary btn-sm" title="Manage Participants">
@@ -830,7 +849,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     <i class="ti ti-player-stop"></i>
                             </button>
                                 <?php elseif ($session['status'] === 'Completed'): ?>
-                                  <a href="<?php echo $session['game_mode'] === 'Solo' ? 'admin-score-monitoring-solo.php' : 'admin-score-monitoring-team.php'; ?>?session=<?php echo $session['session_id']; ?>" class="btn btn-info btn-sm" title="View Scores">
+                                  <?php
+                                  $rowViewUrl = match($session['game_mode'] ?? 'Solo') {
+                                    'Team' => 'admin-score-monitoring-team.php',
+                                    'Doubles' => 'admin-score-monitoring-doubles.php',
+                                    default => 'admin-score-monitoring-solo.php'
+                                  };
+                                  ?>
+                                  <a href="<?php echo $rowViewUrl; ?>?session=<?php echo (int)$session['session_id']; ?>" class="btn btn-info btn-sm" title="View Scores">
                               <i class="ti ti-chart-bar"></i>
                             </a>
                                   <button type="button" class="btn btn-warning btn-sm" onclick="openHallOfFameModal(<?php echo $session['session_id']; ?>, '<?php echo htmlspecialchars($session['session_name'], ENT_QUOTES); ?>')" title="Venoms Champion's Legacy">
@@ -970,12 +996,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             <div class="row">
               <div class="col-md-6">
                 <div class="mb-3">
-                  <label for="laneSelectionOpen" class="form-label">Lane Selection</label>
-                  <select class="form-select" id="laneSelectionOpen" name="lane_selection_open">
-                    <option value="1">Open (players can choose)</option>
-                    <option value="0">Closed (admin assigns only)</option>
+                  <label for="laneSelectionMode" class="form-label">Lane Selection</label>
+                  <select class="form-select" id="laneSelectionMode" name="lane_selection_mode">
+                    <option value="player_spin">Player Spin Wheel (players spin themselves)</option>
+                    <option value="admin_auto">Admin Auto-Assign (admin assigns lanes)</option>
+                    <option value="team_rep_spin">Team Representative Spin (chosen rep spins for team)</option>
                   </select>
-                  <small class="form-text text-muted">Allow players to select their preferred lane</small>
+                  <small class="form-text text-muted">Choose how lanes are assigned for this session</small>
                 </div>
               </div>
               <div class="col-md-6">
@@ -1112,12 +1139,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             <div class="row">
               <div class="col-md-6">
                 <div class="mb-3">
-                  <label for="editLaneSelectionOpen" class="form-label">Lane Selection</label>
-                  <select class="form-select" id="editLaneSelectionOpen" name="lane_selection_open">
-                    <option value="1">Open (players can choose)</option>
-                    <option value="0">Closed (admin assigns only)</option>
+                  <label for="editLaneSelectionMode" class="form-label">Lane Selection</label>
+                  <select class="form-select" id="editLaneSelectionMode" name="lane_selection_mode">
+                    <option value="player_spin">Player Spin Wheel (players spin themselves)</option>
+                    <option value="admin_auto">Admin Auto-Assign (admin assigns lanes)</option>
+                    <option value="team_rep_spin">Team Representative Spin (chosen rep spins for team)</option>
                   </select>
-                  <small class="form-text text-muted">Allow players to select their preferred lane</small>
+                  <small class="form-text text-muted">Choose how lanes are assigned for this session</small>
                 </div>
               </div>
               <div class="col-md-6">
@@ -1829,7 +1857,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
           // Populate lane configuration fields
           document.getElementById('editLanesCount').value = session.lanes_count || 8;
           document.getElementById('editPlayersPerLane').value = session.players_per_lane || 4;
-          document.getElementById('editLaneSelectionOpen').value = session.lane_selection_open !== undefined ? session.lane_selection_open : 1;
+          const resolvedMode = session.lane_selection_mode || (String(session.lane_selection_open) === '0' ? 'admin_auto' : 'player_spin');
+          document.getElementById('editLaneSelectionMode').value = resolvedMode;
           document.getElementById('editAssignmentLocked').value = session.assignment_locked !== undefined ? session.assignment_locked : 0;
           
           // Populate available lanes field
@@ -2085,7 +2114,250 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
       }, 5000);
     }
+
+    // =====================================================
+    // LANE MODE, TEAM REPRESENTATIVE & PRE-VOTE RIG MODAL
+    // =====================================================
+    let laneSetupSessionId = null;
+    let laneSetupData = null;
+
+    async function openLaneSetupModal(sessionId) {
+      laneSetupSessionId = sessionId;
+      const modalEl = document.getElementById('laneSetupModal');
+      if (!modalEl) return;
+      const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+      modal.show();
+
+      document.getElementById('laneSetupSessionTitle').textContent = 'Loading...';
+      document.getElementById('laneSetupParticipantsBody').innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">Loading participants...</td></tr>';
+      document.getElementById('laneSetupTeamRepsWrap').style.display = 'none';
+
+      try {
+        const form = new FormData();
+        form.append('action', 'get_session_lane_setup');
+        form.append('session_id', sessionId);
+        const res = await fetch('ajax/session-management.php', { method: 'POST', body: form });
+        const data = await res.json();
+        if (!data.success || !data.setup) {
+          showNotification(data.message || 'Failed to load lane setup', 'error');
+          return;
+        }
+        laneSetupData = data.setup;
+        renderLaneSetupModal(data.setup);
+      } catch (err) {
+        showNotification('Error loading lane setup', 'error');
+      }
+    }
+
+    function escapeLaneHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function renderLaneSetupModal(setup) {
+      const sess = setup.session;
+      const lanes = setup.available_lanes || [];
+      const reps = setup.team_representatives || {};
+      const teams = setup.teams || {};
+      const participants = setup.participants || [];
+
+      document.getElementById('laneSetupSessionTitle').textContent = `${sess.session_name} (${sess.game_mode})`;
+      const modeSelect = document.getElementById('laneSetupModeSelect');
+      modeSelect.value = sess.lane_selection_mode || 'player_spin';
+
+      // Team Representatives section (shown for Team sessions)
+      const repsWrap = document.getElementById('laneSetupTeamRepsWrap');
+      const repsList = document.getElementById('laneSetupTeamRepsList');
+      const teamNames = Object.keys(teams).filter(t => t && t !== 'No Team');
+      if (sess.game_mode === 'Team' && teamNames.length > 0) {
+        repsWrap.style.display = '';
+        repsList.innerHTML = teamNames.map(teamName => {
+          const members = teams[teamName] || [];
+          const selectedRep = reps[teamName] ? Number(reps[teamName]) : 0;
+          const options = ['<option value="">-- Choose Representative --</option>']
+            .concat(members.map(m => `<option value="${m.user_id}" ${Number(m.user_id) === selectedRep ? 'selected' : ''}>${escapeLaneHtml(m.full_name)}</option>`))
+            .join('');
+          return `
+            <div class="col-md-6">
+              <label class="form-label small fw-semibold mb-1">${escapeLaneHtml(teamName)} Representative</label>
+              <select class="form-select form-select-sm lane-rep-select" data-team="${escapeLaneHtml(teamName)}">
+                ${options}
+              </select>
+            </div>
+          `;
+        }).join('');
+      } else {
+        repsWrap.style.display = 'none';
+        repsList.innerHTML = '';
+      }
+
+      // Pre-Vote Lane Assignment (Rig) table
+      const tbody = document.getElementById('laneSetupParticipantsBody');
+      if (!participants.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">No participants enrolled yet. Add participants first.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = participants.map(p => {
+        const fullName = ((p.first_name || '') + ' ' + (p.last_name || '')).trim() || p.username;
+        const assignedBadge = p.lane_number
+          ? `<span class="badge bg-success">Lane ${Number(p.lane_number)}</span>`
+          : '<span class="badge bg-light text-muted border">Not spun yet</span>';
+        const riggedVal = p.rigged_lane_number ? Number(p.rigged_lane_number) : '';
+        const laneOptions = ['<option value="">Random (Normal Spin)</option>']
+          .concat(lanes.map(ln => `<option value="${ln}" ${Number(ln) === riggedVal ? 'selected' : ''}>Lane ${ln}</option>`))
+          .join('');
+        return `
+          <tr>
+            <td class="fw-medium">${escapeLaneHtml(fullName)}</td>
+            <td><span class="small text-muted">${escapeLaneHtml(p.team_name || 'No Team')}</span></td>
+            <td>${assignedBadge}</td>
+            <td>
+              <select class="form-select form-select-sm lane-rig-select" data-user-id="${Number(p.user_id)}" ${p.lane_number ? 'disabled title="Player already has an assigned lane"' : ''}>
+                ${laneOptions}
+              </select>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function saveLaneSetup() {
+      if (!laneSetupSessionId) return;
+      const btn = document.getElementById('saveLaneSetupBtn');
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="ti ti-loader me-1"></i>Saving...';
+
+      const laneMode = document.getElementById('laneSetupModeSelect').value;
+      const teamReps = {};
+      document.querySelectorAll('.lane-rep-select').forEach(sel => {
+        const team = sel.getAttribute('data-team');
+        if (team && sel.value) {
+          teamReps[team] = Number(sel.value);
+        }
+      });
+
+      const riggedLanes = {};
+      document.querySelectorAll('.lane-rig-select').forEach(sel => {
+        if (sel.disabled) return;
+        const uid = sel.getAttribute('data-user-id');
+        if (uid) {
+          riggedLanes[uid] = sel.value === '' ? null : Number(sel.value);
+        }
+      });
+
+      try {
+        const form = new FormData();
+        form.append('action', 'save_session_lane_setup');
+        form.append('session_id', laneSetupSessionId);
+        form.append('lane_selection_mode', laneMode);
+        form.append('team_representatives', JSON.stringify(teamReps));
+        form.append('rigged_lanes', JSON.stringify(riggedLanes));
+
+        const res = await fetch('ajax/session-management.php', { method: 'POST', body: form });
+        const data = await res.json();
+        if (data.success) {
+          showNotification(data.message || 'Lane setup saved', 'success');
+          if (data.setup) {
+            laneSetupData = data.setup;
+            renderLaneSetupModal(data.setup);
+          }
+        } else {
+          showNotification(data.message || 'Failed to save lane setup', 'error');
+        }
+      } catch (err) {
+        showNotification('Error saving lane setup', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
+
+    async function autoAssignFromLaneSetup() {
+      if (!laneSetupSessionId) return;
+      if (!confirm('Auto-assign all unassigned participants now? Pre-vote target lanes will be honored first.')) return;
+      try {
+        const form = new FormData();
+        form.append('action', 'auto_assign_remaining');
+        form.append('session_id', laneSetupSessionId);
+        const res = await fetch('ajax/session-management.php', { method: 'POST', body: form });
+        const data = await res.json();
+        if (data.success) {
+          showNotification(`Assigned ${data.assigned || 0} participant(s) to lanes.`, 'success');
+          openLaneSetupModal(laneSetupSessionId);
+        } else {
+          showNotification(data.message || 'Auto-assign failed', 'error');
+        }
+      } catch (err) {
+        showNotification('Error auto-assigning lanes', 'error');
+      }
+    }
   </script>
+
+  <!-- Lane Mode, Team Representative & Pre-Vote Target Lane Modal -->
+  <div class="modal fade" id="laneSetupModal" tabindex="-1" aria-labelledby="laneSetupModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title mb-0" id="laneSetupModalLabel">Lane Voting, Team Representatives &amp; Pre-Vote Targets</h5>
+            <small class="text-muted" id="laneSetupSessionTitle"></small>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-4">
+            <label for="laneSetupModeSelect" class="form-label fw-semibold">Lane Selection Mode</label>
+            <select class="form-select" id="laneSetupModeSelect">
+              <option value="player_spin">1. Player Spin Wheel — each player spins the wheel themselves</option>
+              <option value="admin_auto">2. Admin Auto-Assign — admin assigns lanes automatically</option>
+              <option value="team_rep_spin">3. Team Representative Spin — chosen representative spins for their team</option>
+            </select>
+          </div>
+
+          <div id="laneSetupTeamRepsWrap" class="border rounded p-3 mb-4 bg-light" style="display: none;">
+            <h6 class="fw-semibold mb-1">Team Representatives</h6>
+            <p class="small text-muted mb-3">When using Team Representative Spin, only the chosen representative for each team can spin the wheel.</p>
+            <div class="row g-3" id="laneSetupTeamRepsList"></div>
+          </div>
+
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+            <div>
+              <h6 class="fw-semibold mb-0">Pre-Vote Target Lane per Player</h6>
+              <small class="text-muted">Set a specific lane before voting so that player lands on it when spinning; leave as Random for normal spin.</small>
+            </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm" onclick="autoAssignFromLaneSetup()">
+              <i class="ti ti-wand me-1"></i>Auto-Assign Remaining Now
+            </button>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Player</th>
+                  <th>Team</th>
+                  <th>Current Lane</th>
+                  <th style="width: 210px;">Target Lane (Pre-Vote)</th>
+                </tr>
+              </thead>
+              <tbody id="laneSetupParticipantsBody">
+                <tr>
+                  <td colspan="4" class="text-center text-muted py-3">Loading...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-primary" id="saveLaneSetupBtn" onclick="saveLaneSetup()">
+            <i class="ti ti-device-floppy me-1"></i>Save Lane Setup
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 </body>
 
 </html>

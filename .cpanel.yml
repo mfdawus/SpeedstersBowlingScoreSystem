@@ -1,0 +1,6 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=$HOME/public_html/
+    - /bin/mkdir -p ${DEPLOYPATH}uploads/team_logos ${DEPLOYPATH}uploads/profile_pictures
+    - /bin/rsync -av --exclude='.git' --exclude='.gitignore' --exclude='.gitattributes' --exclude='.cpanel.yml' --exclude='database.php' --exclude='uploads/' --exclude='node_modules/' ./ $DEPLOYPATH

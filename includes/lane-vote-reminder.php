@@ -12,7 +12,9 @@ if (strpos($currentScript, 'admin-') === 0 || $currentScript === 'lane-booking.p
 $pendingLaneSession = null;
 try {
     require_once __DIR__ . '/../database.php';
+    require_once __DIR__ . '/session-management.php';
     $pdo = getDBConnection();
+    ensureLaneModeColumns($pdo);
     $uid = (int)$_SESSION['user_id'];
 
     $stmt = $pdo->prepare("
@@ -22,9 +24,13 @@ try {
             gs.session_date,
             gs.session_time,
             gs.game_mode,
-            gs.status
+            gs.status,
+            gs.lane_selection_mode,
+            gs.team_representatives,
+            u.team_name
         FROM session_participants sp
         JOIN game_sessions gs ON gs.session_id = sp.session_id
+        JOIN users u ON u.user_id = sp.user_id
         LEFT JOIN duo_teams dt
           ON gs.game_mode = 'Doubles'
          AND dt.session_id = gs.session_id
@@ -34,12 +40,25 @@ try {
           AND gs.status IN ('Scheduled', 'Active')
           AND COALESCE(gs.assignment_locked, 0) = 0
           AND COALESCE(gs.lane_selection_open, 1) = 1
+          AND COALESCE(gs.lane_selection_mode, 'player_spin') <> 'admin_auto'
           AND (gs.game_mode <> 'Doubles' OR dt.lane_number IS NULL)
         ORDER BY (gs.status = 'Active') DESC, gs.session_date ASC, gs.session_time ASC
         LIMIT 1
     ");
     $stmt->execute([$uid]);
-    $pendingLaneSession = $stmt->fetch(PDO::FETCH_ASSOC);
+    $candidate = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($candidate) {
+        if ($candidate['game_mode'] === 'Team' && ($candidate['lane_selection_mode'] ?? 'player_spin') === 'team_rep_spin') {
+            $reps = json_decode($candidate['team_representatives'] ?? '{}', true);
+            $userTeam = trim((string)($candidate['team_name'] ?? ''));
+            $chosenRep = (is_array($reps) && $userTeam !== '' && isset($reps[$userTeam])) ? (int)$reps[$userTeam] : 0;
+            if ($chosenRep === $uid) {
+                $pendingLaneSession = $candidate;
+            }
+        } else {
+            $pendingLaneSession = $candidate;
+        }
+    }
 } catch (Exception $e) {
     $pendingLaneSession = null;
 }

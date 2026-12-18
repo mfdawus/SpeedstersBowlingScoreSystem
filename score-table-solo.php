@@ -140,79 +140,60 @@ $currentUser = getCurrentUser();
                     <div class="d-flex gap-2">
                       <select class="form-select form-select-sm" id="dateFilter" style="width: auto;">
                         <?php 
-                        // Get available session dates
+                        // List individual Solo sessions (matching Admin View) so multiple sessions on the same date stay separate
                         try {
                           $pdo = getDBConnection();
-                          
-                          // Get session dates with score counts (Solo sessions only)
                           $stmt = $pdo->prepare("
                             SELECT 
+                              gs.session_id,
+                              gs.session_name,
+                              gs.status,
                               DATE(gs.session_date) as match_date,
-                              COUNT(DISTINCT gs.session_id) as session_count,
                               COUNT(gc.score_id) as score_count
                             FROM game_sessions gs
                             LEFT JOIN game_scores gc ON gs.session_id = gc.session_id AND gc.status = 'Completed'
                             WHERE (gs.status = 'Active' OR gs.status = 'Completed') AND gs.game_mode = 'Solo'
-                            GROUP BY DATE(gs.session_date)
-                            ORDER BY gs.session_date DESC
-                            LIMIT 20
+                            GROUP BY gs.session_id, gs.session_name, gs.status, gs.session_date
+                            ORDER BY (gs.status = 'Active') DESC, gs.session_date DESC, gs.created_at DESC
+                            LIMIT 25
                           ");
                           $stmt->execute();
-                          $sessionDates = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                          
-                          // Check for active session first
-                          $activeSessionDate = null;
-                          $stmt = $pdo->prepare("
-                            SELECT DATE(session_date) as match_date
-                            FROM game_sessions 
-                            WHERE DATE(session_date) = CURDATE() AND status = 'Active' AND game_mode = 'Solo'
-                            ORDER BY started_at DESC
-                            LIMIT 1
-                          ");
-                          $stmt->execute();
-                          $activeSession = $stmt->fetch(PDO::FETCH_ASSOC);
-                          
-                          if ($activeSession) {
-                            $activeSessionDate = $activeSession['match_date'];
-                            // Find the active session in our dates list
-                            $activeDateInfo = null;
-                            foreach ($sessionDates as $date) {
-                              if ($date['match_date'] === $activeSessionDate) {
-                                $activeDateInfo = $date;
+                          $sessionList = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+                          $selectedSessionId = null;
+                          if (!empty($sessionList)) {
+                            // Prefer active session first, otherwise most recent session with scores, else most recent
+                            foreach ($sessionList as $s) {
+                              if ($s['status'] === 'Active') {
+                                $selectedSessionId = (int)$s['session_id'];
                                 break;
                               }
                             }
-                            
-                            if ($activeDateInfo) {
-                              $formattedDate = date('M j, Y', strtotime($activeDateInfo['match_date']));
-                              $scoreInfo = $activeDateInfo['score_count'] > 0 ? " ({$activeDateInfo['score_count']} scores)" : " (no scores)";
-                              echo '<option value="' . $activeDateInfo['match_date'] . '" selected>' . $formattedDate . $scoreInfo . '</option>';
+                            if (!$selectedSessionId) {
+                              foreach ($sessionList as $s) {
+                                if ((int)$s['score_count'] > 0) {
+                                  $selectedSessionId = (int)$s['session_id'];
+                                  break;
+                                }
+                              }
+                            }
+                            if (!$selectedSessionId) {
+                              $selectedSessionId = (int)$sessionList[0]['session_id'];
+                            }
+
+                            foreach ($sessionList as $sessItem) {
+                              $sid = (int)$sessItem['session_id'];
+                              $formattedDate = date('M j, Y', strtotime($sessItem['match_date']));
+                              $scoreInfo = $sessItem['score_count'] > 0 ? " ({$sessItem['score_count']} scores)" : " (no scores)";
+                              $label = $formattedDate . ' — ' . htmlspecialchars($sessItem['session_name']) . $scoreInfo;
+                              $isSelected = ($selectedSessionId === $sid) ? ' selected' : '';
+                              echo '<option value="' . htmlspecialchars($sessItem['match_date']) . '" data-session-id="' . $sid . '"' . $isSelected . '>' . $label . '</option>';
                             }
                           } else {
-                            // No active session, select the most recent date
-                            if (!empty($sessionDates)) {
-                              $mostRecent = $sessionDates[0];
-                              $scoreInfo = $mostRecent['score_count'] > 0 ? " ({$mostRecent['score_count']} scores)" : " (no scores)";
-                              echo '<option value="' . $mostRecent['match_date'] . '" selected>' . date('M j, Y', strtotime($mostRecent['match_date'])) . $scoreInfo . '</option>';
-                            } else {
-                              echo '<option value="today" selected>Today</option>';
-                            }
+                            echo '<option value="today" selected>Today</option>';
                           }
-                          
-                          // Add other dates (excluding active session if it was already added)
-                          foreach ($sessionDates as $date) {
-                            if (!$activeSessionDate || $date['match_date'] !== $activeSessionDate) {
-                              $formattedDate = date('M j, Y', strtotime($date['match_date']));
-                              $scoreInfo = $date['score_count'] > 0 ? " ({$date['score_count']} scores)" : " (no scores)";
-                              echo '<option value="' . $date['match_date'] . '">' . $formattedDate . $scoreInfo . '</option>';
-                            }
-                          }
-                          
-                          // Add All Time option
                           echo '<option value="all">All Time</option>';
-                          
                         } catch (Exception $e) {
-                          // Fallback options if database query fails
                           echo '<option value="today" selected>Today</option>';
                           echo '<option value="all">All Time</option>';
                         }
@@ -466,15 +447,21 @@ $currentUser = getCurrentUser();
     const targetDate = new Date('2025-03-15T18:00:00').getTime();
     
     function updateCountdown() {
+      const daysEl = document.getElementById('days');
+      const hoursEl = document.getElementById('hours');
+      const minutesEl = document.getElementById('minutes');
+      const secondsEl = document.getElementById('seconds');
+      if (!daysEl || !hoursEl || !minutesEl || !secondsEl) return;
+
       const now = new Date().getTime();
       const distance = targetDate - now;
       
       if (distance < 0) {
         // Event has passed
-        document.getElementById('days').innerHTML = '00';
-        document.getElementById('hours').innerHTML = '00';
-        document.getElementById('minutes').innerHTML = '00';
-        document.getElementById('seconds').innerHTML = '00';
+        daysEl.innerHTML = '00';
+        hoursEl.innerHTML = '00';
+        minutesEl.innerHTML = '00';
+        secondsEl.innerHTML = '00';
         return;
       }
       
@@ -483,10 +470,10 @@ $currentUser = getCurrentUser();
       const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
       const seconds = Math.floor((distance % (1000 * 60)) / 1000);
       
-      document.getElementById('days').innerHTML = days.toString().padStart(2, '0');
-      document.getElementById('hours').innerHTML = hours.toString().padStart(2, '0');
-      document.getElementById('minutes').innerHTML = minutes.toString().padStart(2, '0');
-      document.getElementById('seconds').innerHTML = seconds.toString().padStart(2, '0');
+      daysEl.innerHTML = days.toString().padStart(2, '0');
+      hoursEl.innerHTML = hours.toString().padStart(2, '0');
+      minutesEl.innerHTML = minutes.toString().padStart(2, '0');
+      secondsEl.innerHTML = seconds.toString().padStart(2, '0');
     }
     
     // Update countdown every second
@@ -500,6 +487,7 @@ $currentUser = getCurrentUser();
   <script>
     let currentData = null;
     let currentDateFilter = 'today';
+    let currentSessionId = null;
     const currentUserId = <?php echo $_SESSION['user_id'] ?? 'null'; ?>; // Current logged-in user
 
     // Helper function to get profile picture URL
@@ -514,14 +502,18 @@ $currentUser = getCurrentUser();
     }
 
     // Load data from backend
-    async function loadData(dateFilter = 'today') {
+    async function loadData(dateFilter = 'today', sessionId = null) {
       try {
         currentDateFilter = dateFilter;
+        currentSessionId = sessionId;
         
         const formData = new FormData();
         formData.append('action', 'get_players_data');
         formData.append('selected_date', dateFilter);
         formData.append('session_type', 'Solo');
+        if (sessionId) {
+          formData.append('session_id', sessionId);
+        }
         
         const response = await fetch('ajax/session-management.php', {
           method: 'POST',
@@ -536,8 +528,8 @@ $currentUser = getCurrentUser();
           
           // Update the session title
           const sessionTitle = document.getElementById('sessionTitle');
-          if (sessionTitle && data.session_name) {
-            sessionTitle.textContent = data.session_name;
+          if (sessionTitle) {
+            sessionTitle.textContent = data.session_name || (dateFilter === 'all' ? 'All Time Rankings' : 'Solo Players');
           }
           
           showNotification('Data loaded successfully!', 'success');
@@ -767,7 +759,9 @@ $currentUser = getCurrentUser();
     // Date filter functionality
     document.getElementById('dateFilter').addEventListener('change', function() {
       const selectedDate = this.value;
-      loadData(selectedDate);
+      const selectedOpt = this.options[this.selectedIndex];
+      const sid = selectedOpt ? selectedOpt.getAttribute('data-session-id') : null;
+      loadData(selectedDate, sid ? Number(sid) : null);
     });
 
     // Refresh table functionality
@@ -779,7 +773,7 @@ $currentUser = getCurrentUser();
       icon.classList.add('ti-spin');
       
       // Reload data
-      loadData(currentDateFilter).finally(() => {
+      loadData(currentDateFilter, currentSessionId).finally(() => {
         icon.classList.remove('ti-spin');
       });
     }
@@ -940,9 +934,10 @@ $currentUser = getCurrentUser();
 
     // Notification function
     function showNotification(message, type = 'info') {
+      const alertType = type === 'error' ? 'danger' : type;
       // Create notification element
       const notification = document.createElement('div');
-      notification.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
+      notification.className = `alert alert-${alertType} alert-dismissible fade show position-fixed`;
       notification.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
       notification.innerHTML = `
         ${message}
@@ -963,13 +958,15 @@ $currentUser = getCurrentUser();
     document.addEventListener('DOMContentLoaded', function() {
       const dateFilter = document.getElementById('dateFilter');
       const selectedDate = dateFilter ? dateFilter.value : 'today';
-      loadData(selectedDate);
+      const selectedOpt = dateFilter ? dateFilter.options[dateFilter.selectedIndex] : null;
+      const sid = selectedOpt ? selectedOpt.getAttribute('data-session-id') : null;
+      loadData(selectedDate, sid ? Number(sid) : null);
     });
 
     // Auto-refresh every 30 seconds
     setInterval(() => {
       if (!document.hidden) {
-        loadData(currentDateFilter);
+        loadData(currentDateFilter, currentSessionId);
       }
     }, 30000);
   </script>

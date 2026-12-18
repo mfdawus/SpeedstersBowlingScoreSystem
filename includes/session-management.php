@@ -3,17 +3,63 @@
 require_once __DIR__ . '/../database.php';
 require_once __DIR__ . '/handicap.php';
 
+// Ensure lane_selection_mode, team_representatives, and rigged_lane_number columns exist
+function ensureLaneModeColumns(PDO $pdo) {
+    static $ensured = false;
+    if ($ensured) {
+        return;
+    }
+    try {
+        $cols = $pdo->query("SHOW COLUMNS FROM game_sessions")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('lane_selection_mode', $cols, true)) {
+            $pdo->exec("ALTER TABLE game_sessions ADD COLUMN lane_selection_mode ENUM('player_spin','admin_auto','team_rep_spin') NOT NULL DEFAULT 'player_spin' AFTER lane_selection_open");
+            $pdo->exec("UPDATE game_sessions SET lane_selection_mode = CASE WHEN lane_selection_open = 0 THEN 'admin_auto' ELSE 'player_spin' END");
+        }
+        if (!in_array('team_representatives', $cols, true)) {
+            $pdo->exec("ALTER TABLE game_sessions ADD COLUMN team_representatives TEXT DEFAULT NULL AFTER lane_selection_mode");
+        }
+        $spCols = $pdo->query("SHOW COLUMNS FROM session_participants")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('rigged_lane_number', $spCols, true)) {
+            $pdo->exec("ALTER TABLE session_participants ADD COLUMN rigged_lane_number INT(11) DEFAULT NULL AFTER lane_number");
+        }
+    } catch (Exception $e) {
+        error_log("ensureLaneModeColumns error: " . $e->getMessage());
+    }
+    $ensured = true;
+}
+
+function normalizeLaneSelectionMode($rawMode, $rawOpen = 1) {
+    $valid = ['player_spin', 'admin_auto', 'team_rep_spin'];
+    if (is_string($rawMode) && in_array($rawMode, $valid, true)) {
+        return [
+            'mode' => $rawMode,
+            'open' => ($rawMode === 'admin_auto') ? 0 : 1,
+        ];
+    }
+    $open = ((int)$rawOpen === 0) ? 0 : 1;
+    return [
+        'mode' => $open ? 'player_spin' : 'admin_auto',
+        'open' => $open,
+    ];
+}
+
 // Create a new game session
 function createGameSession($data) {
     try {
         $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
+
+        $laneMode = normalizeLaneSelectionMode(
+            $data['lane_selection_mode'] ?? null,
+            $data['lane_selection_open'] ?? 1
+        );
         
         $stmt = $pdo->prepare("
             INSERT INTO game_sessions (
                 session_name, session_date, session_time, game_mode, 
                 max_players, created_by, notes, lanes_count, players_per_lane, 
-                lane_selection_open, assignment_locked, available_lanes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                lane_selection_open, lane_selection_mode, assignment_locked, available_lanes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         
         $result = $stmt->execute([
@@ -26,7 +72,8 @@ function createGameSession($data) {
             $data['notes'] ?? '',
             $data['lanes_count'] ?? 8,
             $data['players_per_lane'] ?? 4,
-            $data['lane_selection_open'] ?? 1,
+            $laneMode['open'],
+            $laneMode['mode'],
             $data['assignment_locked'] ?? 0,
             $data['available_lanes'] ?? null
         ]);
@@ -1202,12 +1249,18 @@ function getSessionParticipantsForScoring($sessionId) {
 function updateGameSession($sessionId, $data) {
     try {
         $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
+
+        $laneMode = normalizeLaneSelectionMode(
+            $data['lane_selection_mode'] ?? null,
+            $data['lane_selection_open'] ?? 1
+        );
         
         $stmt = $pdo->prepare("
             UPDATE game_sessions 
             SET session_name = ?, session_date = ?, session_time = ?, 
                 game_mode = ?, max_players = ?, status = ?, notes = ?,
-                lanes_count = ?, players_per_lane = ?, lane_selection_open = ?, assignment_locked = ?, available_lanes = ?
+                lanes_count = ?, players_per_lane = ?, lane_selection_open = ?, lane_selection_mode = ?, assignment_locked = ?, available_lanes = ?
             WHERE session_id = ?
         ");
         
@@ -1221,7 +1274,8 @@ function updateGameSession($sessionId, $data) {
             $data['notes'],
             $data['lanes_count'] ?? 8,
             $data['players_per_lane'] ?? 4,
-            $data['lane_selection_open'] ?? 1,
+            $laneMode['open'],
+            $laneMode['mode'],
             $data['assignment_locked'] ?? 0,
             $data['available_lanes'] ?? null,
             $sessionId
@@ -1243,7 +1297,8 @@ function updateGameSession($sessionId, $data) {
 function getLaneConfig($sessionId) {
     try {
         $pdo = getDBConnection();
-        $stmt = $pdo->prepare("SELECT lanes_count, players_per_lane, assignment_locked, lane_selection_open, available_lanes FROM game_sessions WHERE session_id = ?");
+        ensureLaneModeColumns($pdo);
+        $stmt = $pdo->prepare("SELECT lanes_count, players_per_lane, assignment_locked, lane_selection_open, lane_selection_mode, team_representatives, available_lanes FROM game_sessions WHERE session_id = ?");
         $stmt->execute([$sessionId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$row) {
@@ -1252,18 +1307,30 @@ function getLaneConfig($sessionId) {
                 'players_per_lane' => 4,
                 'assignment_locked' => 0,
                 'lane_selection_open' => 1,
+                'lane_selection_mode' => 'player_spin',
+                'team_representatives' => [],
                 'available_lanes' => null,
             ];
         }
+        $reps = [];
+        if (!empty($row['team_representatives'])) {
+            $decoded = json_decode($row['team_representatives'], true);
+            if (is_array($decoded)) {
+                $reps = $decoded;
+            }
+        }
+        $laneMode = normalizeLaneSelectionMode($row['lane_selection_mode'] ?? null, $row['lane_selection_open'] ?? 1);
         return [
             'lanes_count' => (int)($row['lanes_count'] ?? 8),
             'players_per_lane' => (int)($row['players_per_lane'] ?? 4),
             'assignment_locked' => (int)($row['assignment_locked'] ?? 0),
-            'lane_selection_open' => (int)($row['lane_selection_open'] ?? 1),
+            'lane_selection_open' => $laneMode['open'],
+            'lane_selection_mode' => $laneMode['mode'],
+            'team_representatives' => $reps,
             'available_lanes' => $row['available_lanes'],
         ];
     } catch (PDOException $e) {
-        return ['lanes_count' => 8, 'players_per_lane' => 4, 'assignment_locked' => 0, 'lane_selection_open' => 1, 'available_lanes' => null];
+        return ['lanes_count' => 8, 'players_per_lane' => 4, 'assignment_locked' => 0, 'lane_selection_open' => 1, 'lane_selection_mode' => 'player_spin', 'team_representatives' => [], 'available_lanes' => null];
     }
 }
 
@@ -1556,20 +1623,36 @@ function autoAssignRemainingParticipants($sessionId) {
             }
         }
 
-        // Fetch unassigned participants
-        $stmt = $pdo->prepare("SELECT participant_id, user_id FROM session_participants WHERE session_id = ? AND lane_number IS NULL ORDER BY joined_at ASC FOR UPDATE");
+        // Fetch unassigned participants (including any pre-vote rigged lane)
+        $stmt = $pdo->prepare("SELECT participant_id, user_id, rigged_lane_number FROM session_participants WHERE session_id = ? AND lane_number IS NULL ORDER BY joined_at ASC FOR UPDATE");
         $stmt->execute([$sessionId]);
         $unassigned = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         if (empty($unassigned)) { $pdo->commit(); return ['success' => true, 'assigned' => 0]; }
 
-        // Shuffle for randomness
-        shuffle($unassigned);
-
         $assignedCount = 0;
+        $remainingUnassigned = [];
+
+        // First assign participants who have a pre-configured rigged lane
+        foreach ($unassigned as $row) {
+            $riggedLane = !empty($row['rigged_lane_number']) ? (int)$row['rigged_lane_number'] : null;
+            if ($riggedLane && in_array($riggedLane, $availableLanes, true) && $laneCounts[$riggedLane] < $config['players_per_lane']) {
+                $upd = $pdo->prepare("UPDATE session_participants SET lane_number = ? WHERE participant_id = ?");
+                if ($upd->execute([$riggedLane, $row['participant_id']])) {
+                    $laneCounts[$riggedLane] += 1;
+                    $assignedCount += 1;
+                    continue;
+                }
+            }
+            $remainingUnassigned[] = $row;
+        }
+
+        // Shuffle remaining participants for randomness
+        shuffle($remainingUnassigned);
+
         $laneIndex = 0; // Track which lane we're currently assigning to
         
-        foreach ($unassigned as $row) {
+        foreach ($remainingUnassigned as $row) {
             // Find next lane with capacity from available lanes (round-robin style)
             $targetLane = null;
             $attempts = 0;
@@ -1608,9 +1691,10 @@ function autoAssignRemainingParticipants($sessionId) {
  * Atomically assign a lane (explicit choice or random available) to a participant
  * and their duo partner (if in a Doubles duo) using row-level locks.
  */
-function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
+function assignLaneToParticipant($sessionId, $userId, $requestedLane = null, $bypassTeamRepCheck = false) {
     try {
         $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
         $pdo->beginTransaction();
 
         // Lock session row and verify status + lane selection settings
@@ -1637,16 +1721,17 @@ function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
             $pdo->rollBack();
             return ['success' => false, 'message' => 'Lane assignments are locked by admin'];
         }
-        if (isset($config['lane_selection_open']) && (int)$config['lane_selection_open'] === 0) {
+        if ($config['lane_selection_mode'] === 'admin_auto' || (isset($config['lane_selection_open']) && (int)$config['lane_selection_open'] === 0)) {
             $pdo->rollBack();
-            return ['success' => false, 'message' => 'Lane selection is currently closed'];
+            return ['success' => false, 'message' => 'Lane assignment is managed by Admin Auto-Assign for this session'];
         }
 
         // Verify user is an enrolled participant (lock row)
         $partStmt = $pdo->prepare("
-            SELECT participant_id, lane_number
-            FROM session_participants
-            WHERE session_id = ? AND user_id = ?
+            SELECT sp.participant_id, sp.lane_number, sp.rigged_lane_number, u.team_name
+            FROM session_participants sp
+            JOIN users u ON u.user_id = sp.user_id
+            WHERE sp.session_id = ? AND sp.user_id = ?
             FOR UPDATE
         ");
         $partStmt->execute([$sessionId, $userId]);
@@ -1655,6 +1740,21 @@ function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
         if (!$participant) {
             $pdo->rollBack();
             return ['success' => false, 'message' => 'You are not a participant in this session'];
+        }
+
+        // Enforce Team Representative mode: only the chosen rep can spin for their team
+        if (!$bypassTeamRepCheck && $session['game_mode'] === 'Team' && $config['lane_selection_mode'] === 'team_rep_spin') {
+            $userTeam = trim((string)($participant['team_name'] ?? ''));
+            $reps = $config['team_representatives'] ?? [];
+            $chosenRepId = ($userTeam !== '' && isset($reps[$userTeam])) ? (int)$reps[$userTeam] : 0;
+            if ($chosenRepId <= 0) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Admin has not chosen a Team Representative for your team yet'];
+            }
+            if ($chosenRepId !== (int)$userId) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Only your chosen Team Representative can spin the wheel for your team'];
+            }
         }
 
         if (!empty($participant['lane_number'])) {
@@ -1751,7 +1851,32 @@ function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
                 return ['success' => false, 'message' => 'Selected lane is full'];
             }
         } else {
-            $targetLane = $eligibleLanes[array_rand($eligibleLanes)];
+            // Check if admin pre-configured a target (rigged) lane for this participant
+            $riggedLane = !empty($participant['rigged_lane_number']) ? (int)$participant['rigged_lane_number'] : null;
+            if ($riggedLane !== null && in_array($riggedLane, $eligibleLanes, true)) {
+                $targetLane = $riggedLane;
+            } else {
+                // Reserve slots for other unassigned participants who have a pre-configured rigged lane
+                $resStmt = $pdo->prepare("
+                    SELECT rigged_lane_number, COUNT(*) AS reserved_cnt
+                    FROM session_participants
+                    WHERE session_id = ? AND lane_number IS NULL AND rigged_lane_number IS NOT NULL AND user_id <> ?
+                    GROUP BY rigged_lane_number
+                ");
+                $resStmt->execute([$sessionId, $userId]);
+                $reservedCounts = $resStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+                $preferredLanes = [];
+                foreach ($eligibleLanes as $laneNum) {
+                    $cur = isset($laneCounts[$laneNum]) ? (int)$laneCounts[$laneNum] : 0;
+                    $res = isset($reservedCounts[$laneNum]) ? (int)$reservedCounts[$laneNum] : 0;
+                    if (($cur + $res + $playersNeeded) <= (int)$config['players_per_lane']) {
+                        $preferredLanes[] = $laneNum;
+                    }
+                }
+                $pool = !empty($preferredLanes) ? $preferredLanes : $eligibleLanes;
+                $targetLane = $pool[array_rand($pool)];
+            }
         }
 
         // Assign user
@@ -1786,6 +1911,379 @@ function assignLaneToParticipant($sessionId, $userId, $requestedLane = null) {
         }
         error_log("Error in assignLaneToParticipant: " . $e->getMessage());
         return ['success' => false, 'message' => 'Database error'];
+    }
+}
+
+/**
+ * Team Representative spins the wheel on behalf of a specific unassigned teammate.
+ * Verifies the session is Team mode and the representative belongs to the same team (or is Admin).
+ */
+function assignLaneForTeamMember($sessionId, $repUserId, $targetUserId, $isAdmin = false) {
+    try {
+        $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
+
+        $sessionStmt = $pdo->prepare("SELECT session_id, game_mode, status FROM game_sessions WHERE session_id = ?");
+        $sessionStmt->execute([$sessionId]);
+        $session = $sessionStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$session) {
+            return ['success' => false, 'message' => 'Session not found'];
+        }
+        if ($session['game_mode'] !== 'Team') {
+            return ['success' => false, 'message' => 'Team representative spin is only available for Team sessions'];
+        }
+
+        $config = getLaneConfig($sessionId);
+        if ($config['lane_selection_mode'] === 'admin_auto') {
+            return ['success' => false, 'message' => 'Lane assignment is managed by Admin Auto-Assign for this session'];
+        }
+
+        if (!$isAdmin) {
+            // Verify both rep and target are participants in this session and share the same team
+            $teamStmt = $pdo->prepare("
+                SELECT sp.user_id, u.team_name
+                FROM session_participants sp
+                JOIN users u ON u.user_id = sp.user_id
+                WHERE sp.session_id = ? AND sp.user_id IN (?, ?)
+            ");
+            $teamStmt->execute([$sessionId, $repUserId, $targetUserId]);
+            $rows = $teamStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+            $repTeam = trim((string)($rows[$repUserId] ?? ''));
+            $targetTeam = trim((string)($rows[$targetUserId] ?? ''));
+
+            if ($repTeam === '' || $targetTeam === '' || $repTeam !== $targetTeam) {
+                return ['success' => false, 'message' => 'You can only spin for teammates in your own team for this session'];
+            }
+
+            if ($config['lane_selection_mode'] === 'team_rep_spin') {
+                $reps = $config['team_representatives'] ?? [];
+                $chosenRepId = isset($reps[$repTeam]) ? (int)$reps[$repTeam] : 0;
+                if ($chosenRepId <= 0) {
+                    return ['success' => false, 'message' => "Admin has not chosen a Team Representative for {$repTeam} yet"];
+                }
+                if ($chosenRepId !== (int)$repUserId) {
+                    return ['success' => false, 'message' => "Only the chosen Team Representative can spin for {$repTeam}"];
+                }
+            }
+        }
+
+        $result = assignLaneToParticipant($sessionId, $targetUserId, null, true);
+        if (!empty($result['success'])) {
+            $nameStmt = $pdo->prepare("SELECT CONCAT(first_name, ' ', last_name) FROM users WHERE user_id = ?");
+            $nameStmt->execute([$targetUserId]);
+            $targetName = $nameStmt->fetchColumn() ?: 'Teammate';
+            $result['target_user_id'] = (int)$targetUserId;
+            $result['target_name'] = $targetName;
+            $result['message'] = "Lane {$result['lane_number']} assigned to {$targetName}!";
+        }
+        return $result;
+    } catch (Exception $e) {
+        error_log("Error in assignLaneForTeamMember: " . $e->getMessage());
+        return ['success' => false, 'message' => 'Database error'];
+    }
+}
+
+/**
+ * Team Representative spins once to assign all unassigned members of their team
+ * in this session to a single random available lane with enough capacity.
+ */
+function assignLaneForWholeTeam($sessionId, $repUserId, $isAdmin = false) {
+    try {
+        $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
+        $pdo->beginTransaction();
+
+        $sessionStmt = $pdo->prepare("
+            SELECT session_id, game_mode, status
+            FROM game_sessions
+            WHERE session_id = ?
+            FOR UPDATE
+        ");
+        $sessionStmt->execute([$sessionId]);
+        $session = $sessionStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$session) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Session not found'];
+        }
+        if ($session['game_mode'] !== 'Team') {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Team lane spin is only available for Team sessions'];
+        }
+        if (!in_array($session['status'], ['Scheduled', 'Active'], true)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane selection is closed for this session'];
+        }
+
+        $config = getLaneConfig($sessionId);
+        if (!empty($config['assignment_locked'])) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane assignments are locked by admin'];
+        }
+        if ($config['lane_selection_mode'] === 'admin_auto' || (isset($config['lane_selection_open']) && (int)$config['lane_selection_open'] === 0)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'Lane assignment is managed by Admin Auto-Assign for this session'];
+        }
+
+        // Verify rep is a participant and has a team
+        $repStmt = $pdo->prepare("
+            SELECT sp.participant_id, sp.rigged_lane_number, u.team_name
+            FROM session_participants sp
+            JOIN users u ON u.user_id = sp.user_id
+            WHERE sp.session_id = ? AND sp.user_id = ?
+            FOR UPDATE
+        ");
+        $repStmt->execute([$sessionId, $repUserId]);
+        $rep = $repStmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$rep || trim((string)$rep['team_name']) === '') {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'You must be an enrolled team member in this session'];
+        }
+        $teamName = trim((string)$rep['team_name']);
+
+        // In team_rep_spin mode, enforce that the spinner is the chosen representative for this team
+        if (!$isAdmin && $config['lane_selection_mode'] === 'team_rep_spin') {
+            $reps = $config['team_representatives'] ?? [];
+            $chosenRepId = isset($reps[$teamName]) ? (int)$reps[$teamName] : 0;
+            if ($chosenRepId <= 0) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => "Admin has not chosen a Team Representative for {$teamName} yet"];
+            }
+            if ($chosenRepId !== (int)$repUserId) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => "Only the chosen Team Representative can spin for {$teamName}"];
+            }
+        }
+
+        // Lock all unassigned participants from this team in this session
+        $unassignedStmt = $pdo->prepare("
+            SELECT sp.participant_id, sp.user_id, sp.rigged_lane_number, CONCAT(u.first_name, ' ', u.last_name) AS full_name
+            FROM session_participants sp
+            JOIN users u ON u.user_id = sp.user_id
+            WHERE sp.session_id = ? AND u.team_name = ? AND sp.lane_number IS NULL
+            ORDER BY u.first_name, u.last_name
+            FOR UPDATE
+        ");
+        $unassignedStmt->execute([$sessionId, $teamName]);
+        $unassigned = $unassignedStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($unassigned)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => "All members of {$teamName} already have lanes assigned"];
+        }
+
+        $availableLanes = getAvailableLanes($sessionId);
+        if (empty($availableLanes)) {
+            $pdo->rollBack();
+            return ['success' => false, 'message' => 'No lanes configured for this session'];
+        }
+
+        $playersNeeded = count($unassigned);
+        $countStmt = $pdo->prepare("
+            SELECT lane_number, COUNT(*) AS player_count
+            FROM session_participants
+            WHERE session_id = ? AND lane_number IS NOT NULL
+            GROUP BY lane_number
+            FOR UPDATE
+        ");
+        $countStmt->execute([$sessionId]);
+        $laneCounts = $countStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        $eligibleLanes = [];
+        foreach ($availableLanes as $laneNum) {
+            $currentCount = isset($laneCounts[$laneNum]) ? (int)$laneCounts[$laneNum] : 0;
+            if (($currentCount + $playersNeeded) <= (int)$config['players_per_lane']) {
+                $eligibleLanes[] = (int)$laneNum;
+            }
+        }
+
+        if (empty($eligibleLanes)) {
+            $pdo->rollBack();
+            return [
+                'success' => false,
+                'message' => "No single lane has enough open slots for all {$playersNeeded} unassigned teammates (max {$config['players_per_lane']} per lane). Spin individually for each teammate instead."
+            ];
+        }
+
+        // Check if admin pre-configured a target (rigged) lane on the rep or team members
+        $riggedLane = !empty($rep['rigged_lane_number']) ? (int)$rep['rigged_lane_number'] : null;
+        if ($riggedLane === null) {
+            foreach ($unassigned as $m) {
+                if (!empty($m['rigged_lane_number'])) {
+                    $riggedLane = (int)$m['rigged_lane_number'];
+                    break;
+                }
+            }
+        }
+
+        if ($riggedLane !== null && in_array($riggedLane, $eligibleLanes, true)) {
+            $targetLane = $riggedLane;
+        } else {
+            // Respect reserved rigged lanes of other teams
+            $resStmt = $pdo->prepare("
+                SELECT sp.rigged_lane_number, COUNT(*) AS reserved_cnt
+                FROM session_participants sp
+                JOIN users u ON u.user_id = sp.user_id
+                WHERE sp.session_id = ? AND sp.lane_number IS NULL AND sp.rigged_lane_number IS NOT NULL AND u.team_name <> ?
+                GROUP BY sp.rigged_lane_number
+            ");
+            $resStmt->execute([$sessionId, $teamName]);
+            $reservedCounts = $resStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+            $preferredLanes = [];
+            foreach ($eligibleLanes as $laneNum) {
+                $cur = isset($laneCounts[$laneNum]) ? (int)$laneCounts[$laneNum] : 0;
+                $res = isset($reservedCounts[$laneNum]) ? (int)$reservedCounts[$laneNum] : 0;
+                if (($cur + $res + $playersNeeded) <= (int)$config['players_per_lane']) {
+                    $preferredLanes[] = $laneNum;
+                }
+            }
+            $pool = !empty($preferredLanes) ? $preferredLanes : $eligibleLanes;
+            $targetLane = $pool[array_rand($pool)];
+        }
+
+        $updStmt = $pdo->prepare("UPDATE session_participants SET lane_number = ? WHERE participant_id = ?");
+        foreach ($unassigned as $member) {
+            if (!$updStmt->execute([$targetLane, $member['participant_id']])) {
+                $pdo->rollBack();
+                return ['success' => false, 'message' => 'Failed to assign team lane'];
+            }
+        }
+
+        $pdo->commit();
+        return [
+            'success' => true,
+            'lane_number' => $targetLane,
+            'team_name' => $teamName,
+            'assigned_count' => $playersNeeded,
+            'assigned_names' => array_column($unassigned, 'full_name'),
+            'message' => "Assigned {$playersNeeded} player(s) from {$teamName} to Lane {$targetLane}!"
+        ];
+    } catch (Exception $e) {
+        if (isset($pdo) && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log("Error in assignLaneForWholeTeam: " . $e->getMessage());
+        return ['success' => false, 'message' => 'Database error'];
+    }
+}
+
+/**
+ * Fetch session lane setup (mode, team representatives, available lanes, and enrolled participants with rigged lanes).
+ */
+function getSessionLaneSetup($sessionId) {
+    $pdo = getDBConnection();
+    ensureLaneModeColumns($pdo);
+
+    $stmt = $pdo->prepare("SELECT session_id, session_name, game_mode, status, lanes_count, players_per_lane, lane_selection_open, lane_selection_mode, team_representatives, assignment_locked, available_lanes FROM game_sessions WHERE session_id = ? LIMIT 1");
+    $stmt->execute([$sessionId]);
+    $session = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$session) {
+        return null;
+    }
+
+    $config = getLaneConfig($sessionId);
+    $availableLanes = getAvailableLanes($sessionId);
+
+    $pStmt = $pdo->prepare("
+        SELECT sp.participant_id, sp.user_id, sp.lane_number, sp.rigged_lane_number,
+               u.first_name, u.last_name, u.username, COALESCE(NULLIF(TRIM(u.team_name), ''), 'No Team') AS team_name
+        FROM session_participants sp
+        JOIN users u ON u.user_id = sp.user_id
+        WHERE sp.session_id = ?
+        ORDER BY u.team_name ASC, u.first_name ASC, u.last_name ASC
+    ");
+    $pStmt->execute([$sessionId]);
+    $participants = $pStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $teams = [];
+    foreach ($participants as $p) {
+        $t = $p['team_name'];
+        if (!isset($teams[$t])) {
+            $teams[$t] = [];
+        }
+        $teams[$t][] = [
+            'user_id' => (int)$p['user_id'],
+            'full_name' => trim($p['first_name'] . ' ' . $p['last_name']) ?: $p['username'],
+        ];
+    }
+
+    return [
+        'session' => [
+            'session_id' => (int)$session['session_id'],
+            'session_name' => $session['session_name'],
+            'game_mode' => $session['game_mode'],
+            'status' => $session['status'],
+            'lane_selection_mode' => $config['lane_selection_mode'],
+            'lane_selection_open' => $config['lane_selection_open'],
+            'assignment_locked' => $config['assignment_locked'],
+            'players_per_lane' => $config['players_per_lane'],
+        ],
+        'available_lanes' => $availableLanes,
+        'team_representatives' => $config['team_representatives'],
+        'teams' => $teams,
+        'participants' => $participants,
+    ];
+}
+
+/**
+ * Save session lane mode, chosen team representatives, and per-player pre-vote rigged lanes.
+ */
+function saveSessionLaneSetup($sessionId, $laneSelectionMode, array $teamRepresentatives, array $riggedLanes) {
+    $pdo = getDBConnection();
+    ensureLaneModeColumns($pdo);
+
+    $availableLanes = getAvailableLanes($sessionId);
+    $laneMode = normalizeLaneSelectionMode($laneSelectionMode, 1);
+
+    $cleanReps = [];
+    foreach ($teamRepresentatives as $teamName => $uid) {
+        $t = trim((string)$teamName);
+        $u = (int)$uid;
+        if ($t !== '' && $u > 0) {
+            $cleanReps[$t] = $u;
+        }
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $updSess = $pdo->prepare("
+            UPDATE game_sessions
+            SET lane_selection_mode = ?, lane_selection_open = ?, team_representatives = ?
+            WHERE session_id = ?
+        ");
+        $updSess->execute([
+            $laneMode['mode'],
+            $laneMode['open'],
+            !empty($cleanReps) ? json_encode($cleanReps) : null,
+            $sessionId
+        ]);
+
+        $updRig = $pdo->prepare("
+            UPDATE session_participants
+            SET rigged_lane_number = ?
+            WHERE session_id = ? AND user_id = ?
+        ");
+        foreach ($riggedLanes as $uid => $laneVal) {
+            $u = (int)$uid;
+            if ($u <= 0) continue;
+            $laneNum = ($laneVal === '' || $laneVal === null) ? null : (int)$laneVal;
+            if ($laneNum !== null && !in_array($laneNum, $availableLanes, true)) {
+                continue;
+            }
+            $updRig->execute([$laneNum, $sessionId, $u]);
+        }
+
+        $pdo->commit();
+        return true;
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
     }
 }
 

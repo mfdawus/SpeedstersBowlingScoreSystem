@@ -67,8 +67,15 @@ $isAdmin = isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'Admin';
 
     <!-- Active Session Actions (Admin Only) -->
     <?php if ($isAdmin): ?>
+    <?php
+      $topstripScoreUrl = match($activeSession['game_mode'] ?? 'Solo') {
+        'Team' => 'admin-score-monitoring-team.php',
+        'Doubles' => 'admin-score-monitoring-doubles.php',
+        default => 'admin-score-monitoring-solo.php'
+      };
+    ?>
     <div class="d-flex align-items-center gap-2 flex-shrink-0">
-      <a href="admin-score-monitoring-solo.php" class="btn btn-success btn-sm d-flex align-items-center gap-1" style="font-size: 11px; padding: 4px 8px;">
+      <a href="<?php echo $topstripScoreUrl; ?>?session=<?php echo (int)$activeSession['session_id']; ?>" class="btn btn-success btn-sm d-flex align-items-center gap-1" style="font-size: 11px; padding: 4px 8px;">
         <i class="ti ti-edit fs-6"></i>
         Enter Scores
       </a>

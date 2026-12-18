@@ -180,11 +180,19 @@
           </div>
           
           <div class="mb-3">
-            <label for="editTeamName" class="form-label">Team Name</label>
+            <div class="d-flex align-items-center justify-content-between mb-1">
+              <label for="editTeamName" class="form-label mb-0">Team Name</label>
+              <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" onclick="openManageTeamsModal('editTeamName')">
+                <i class="ti ti-plus me-1"></i>New Team
+              </button>
+            </div>
             <select class="form-select" id="editTeamName" name="team_name">
               <option value="">No Team</option>
-              <option value="VipersVenoms">VipersVenoms</option>
-              <option value="Crystal Strikes">Crystal Strikes</option>
+              <?php foreach (($allTeamsWithLogos ?? []) as $teamOpt): ?>
+                <option value="<?php echo htmlspecialchars($teamOpt['team_name']); ?>">
+                  <?php echo htmlspecialchars($teamOpt['team_name']); ?>
+                </option>
+              <?php endforeach; ?>
             </select>
           </div>
           
@@ -249,11 +257,19 @@
             </select>
           </div>
           <div class="mb-3">
-            <label for="createTeamName" class="form-label">Team Name</label>
+            <div class="d-flex align-items-center justify-content-between mb-1">
+              <label for="createTeamName" class="form-label mb-0">Team Name</label>
+              <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" onclick="openManageTeamsModal('createTeamName')">
+                <i class="ti ti-plus me-1"></i>New Team
+              </button>
+            </div>
             <select class="form-select" id="createTeamName" name="team_name">
               <option value="">No Team</option>
-              <option value="VipersVenoms">VipersVenoms</option>
-              <option value="Crystal Strikes">Crystal Strikes</option>
+              <?php foreach (($allTeamsWithLogos ?? []) as $teamOpt): ?>
+                <option value="<?php echo htmlspecialchars($teamOpt['team_name']); ?>">
+                  <?php echo htmlspecialchars($teamOpt['team_name']); ?>
+                </option>
+              <?php endforeach; ?>
             </select>
           </div>
         </div>
@@ -262,6 +278,67 @@
           <button type="submit" class="btn btn-primary">Create User</button>
         </div>
       </form>
+    </div>
+  </div>
+</div>
+
+<!-- Create / Manage Teams Modal -->
+<div class="modal fade" id="manageTeamsModal" tabindex="-1" aria-labelledby="manageTeamsModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="manageTeamsModalLabel">Teams &amp; Logos</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <form id="createTeamForm" enctype="multipart/form-data" class="border rounded p-3 mb-4 bg-light">
+          <h6 class="fw-semibold mb-3">Create New Team</h6>
+          <div class="row g-3 align-items-center">
+            <div class="col-auto">
+              <div id="newTeamLogoPreviewWrap" class="rounded border bg-white d-flex align-items-center justify-content-center overflow-hidden" style="width: 56px; height: 56px;">
+                <img id="newTeamLogoPreview" src="" alt="Team logo preview" style="width: 56px; height: 56px; object-fit: cover; display: none;">
+                <i id="newTeamLogoPlaceholder" class="ti ti-shield text-muted fs-4"></i>
+              </div>
+            </div>
+            <div class="col-md-5">
+              <label for="newTeamName" class="form-label mb-1">Team Name</label>
+              <input type="text" class="form-control" id="newTeamName" name="team_name" placeholder="e.g. Thunder Rollers" maxlength="100" required>
+            </div>
+            <div class="col-md-4">
+              <label for="newTeamLogo" class="form-label mb-1">Team Logo (Optional)</label>
+              <input type="file" class="form-control form-control-sm" id="newTeamLogo" name="team_logo" accept="image/jpeg,image/png,image/gif,image/webp">
+            </div>
+            <div class="col-12 d-flex justify-content-between align-items-center mt-2">
+              <small class="text-muted">JPG, PNG, GIF, or WEBP up to 5MB</small>
+              <button type="submit" class="btn btn-primary btn-sm" id="createTeamSubmitBtn">
+                <i class="ti ti-plus me-1"></i>Create Team
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <h6 class="fw-semibold mb-2">Existing Teams</h6>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th style="width: 56px;">Logo</th>
+                <th>Team Name</th>
+                <th>Members</th>
+                <th class="text-end">Update Logo</th>
+              </tr>
+            </thead>
+            <tbody id="manageTeamsTableBody">
+              <tr>
+                <td colspan="4" class="text-center text-muted py-3">Loading teams...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
     </div>
   </div>
 </div>

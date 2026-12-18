@@ -91,6 +91,78 @@ $currentUser = getCurrentUser();
     .score-update {
       animation: scoreUpdate 0.5s ease-in-out;
     }
+    .team-identity {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .team-logo-tile {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.1);
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .team-logo-tile img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .team-logo-fallback {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: #f1f5f9;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      color: #334155;
+      font-weight: 600;
+      font-size: 0.85rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .team-name-title {
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: #0f172a;
+      line-height: 1.25;
+      margin: 0;
+    }
+    .team-name-meta {
+      font-size: 0.78rem;
+      color: #64748b;
+      line-height: 1.2;
+    }
+    .team-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px 4px 6px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      color: #1e293b;
+      font-size: 0.82rem;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .team-chip img {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      object-fit: contain;
+      background: #ffffff;
+      padding: 1px;
+      flex-shrink: 0;
+    }
     
     @keyframes scoreUpdate {
       0% { background-color: rgba(40, 167, 69, 0.1); }
@@ -140,82 +212,59 @@ $currentUser = getCurrentUser();
                     <div class="d-flex gap-2">
                       <select class="form-select form-select-sm" id="dateFilter" style="width: auto;">
                         <?php 
-                        // Get available session dates
+                        // List individual Team sessions (matching Admin View) so multiple sessions on the same date stay separate
                         try {
                           $pdo = getDBConnection();
-                          
-                          // Get session dates with score counts (Team sessions only)
                           $stmt = $pdo->prepare("
                             SELECT 
+                              gs.session_id,
+                              gs.session_name,
+                              gs.status,
                               DATE(gs.session_date) as match_date,
-                              COUNT(DISTINCT gs.session_id) as session_count,
                               COUNT(gc.score_id) as score_count
                             FROM game_sessions gs
                             LEFT JOIN game_scores gc ON gs.session_id = gc.session_id AND gc.status = 'Completed'
                             WHERE (gs.status = 'Active' OR gs.status = 'Completed') AND gs.game_mode = 'Team'
-                            GROUP BY DATE(gs.session_date)
-                            ORDER BY gs.session_date DESC
-                            LIMIT 20
+                            GROUP BY gs.session_id, gs.session_name, gs.status, gs.session_date
+                            ORDER BY (gs.status = 'Active') DESC, gs.session_date DESC, gs.created_at DESC
+                            LIMIT 25
                           ");
                           $stmt->execute();
-                          $sessionDates = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                          
-                          // Check for active session first
-                          $activeSessionDate = null;
-                          $stmt = $pdo->prepare("
-                            SELECT DATE(session_date) as match_date
-                            FROM game_sessions 
-                            WHERE DATE(session_date) = CURDATE() AND status = 'Active' AND game_mode = 'Team'
-                            ORDER BY started_at DESC
-                            LIMIT 1
-                          ");
-                          $stmt->execute();
-                          $activeSession = $stmt->fetch(PDO::FETCH_ASSOC);
-                          
-                          $selectedDate = null;
-                          $selectedDateInfo = null;
-                          
-                          if ($activeSession) {
-                            $activeSessionDate = $activeSession['match_date'];
-                            // Find the active session in our dates list
-                            foreach ($sessionDates as $date) {
-                              if ($date['match_date'] === $activeSessionDate) {
-                                $selectedDateInfo = $date;
-                                $selectedDate = $date['match_date'];
+                          $sessionList = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+                          $selectedSessionId = null;
+                          if (!empty($sessionList)) {
+                            foreach ($sessionList as $s) {
+                              if ($s['status'] === 'Active') {
+                                $selectedSessionId = (int)$s['session_id'];
                                 break;
                               }
                             }
-                          }
-                          
-                          // If no active session found, select the most recent date
-                          if (!$selectedDateInfo && !empty($sessionDates)) {
-                            $selectedDateInfo = $sessionDates[0];
-                            $selectedDate = $sessionDates[0]['match_date'];
-                          }
-                          
-                          // Display selected date first
-                          if ($selectedDateInfo) {
-                            $formattedDate = date('M j, Y', strtotime($selectedDateInfo['match_date']));
-                            $scoreInfo = $selectedDateInfo['score_count'] > 0 ? " ({$selectedDateInfo['score_count']} scores)" : " (no scores)";
-                            echo '<option value="' . $selectedDateInfo['match_date'] . '" selected>' . $formattedDate . $scoreInfo . '</option>';
+                            if (!$selectedSessionId) {
+                              foreach ($sessionList as $s) {
+                                if ((int)$s['score_count'] > 0) {
+                                  $selectedSessionId = (int)$s['session_id'];
+                                  break;
+                                }
+                              }
+                            }
+                            if (!$selectedSessionId) {
+                              $selectedSessionId = (int)$sessionList[0]['session_id'];
+                            }
+
+                            foreach ($sessionList as $sessItem) {
+                              $sid = (int)$sessItem['session_id'];
+                              $formattedDate = date('M j, Y', strtotime($sessItem['match_date']));
+                              $scoreInfo = $sessItem['score_count'] > 0 ? " ({$sessItem['score_count']} scores)" : " (no scores)";
+                              $label = $formattedDate . ' — ' . htmlspecialchars($sessItem['session_name']) . $scoreInfo;
+                              $isSelected = ($selectedSessionId === $sid) ? ' selected' : '';
+                              echo '<option value="' . htmlspecialchars($sessItem['match_date']) . '" data-session-id="' . $sid . '"' . $isSelected . '>' . $label . '</option>';
+                            }
                           } else {
                             echo '<option value="today" selected>Today</option>';
                           }
-                          
-                          // Add other dates (excluding the selected date)
-                          foreach ($sessionDates as $date) {
-                            if ($date['match_date'] !== $selectedDate) {
-                              $formattedDate = date('M j, Y', strtotime($date['match_date']));
-                              $scoreInfo = $date['score_count'] > 0 ? " ({$date['score_count']} scores)" : " (no scores)";
-                              echo '<option value="' . $date['match_date'] . '">' . $formattedDate . $scoreInfo . '</option>';
-                            }
-                          }
-                          
-                          // Add All Time option
                           echo '<option value="all">All Time</option>';
-                          
                         } catch (Exception $e) {
-                          // Fallback options if database query fails
                           echo '<option value="today" selected>Today</option>';
                           echo '<option value="all">All Time</option>';
                         }
@@ -277,6 +326,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Total Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Avg/Game</th>
                               <th scope="col">Games Played</th>
@@ -288,7 +338,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="overallTableBody">
                             <tr>
-                              <td colspan="11" class="text-center py-4">
+                              <td colspan="12" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading data...</span>
                               </td>
@@ -307,6 +357,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Rank</th>
                               <th scope="col">Team</th>
                               <th scope="col">Total Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Avg/Player</th>
                               <th scope="col">Players</th>
                               <th scope="col">Games Played</th>
@@ -338,6 +389,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -347,7 +399,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game1TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 1 data...</span>
                               </td>
@@ -367,6 +419,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -376,7 +429,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game2TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 2 data...</span>
                               </td>
@@ -396,6 +449,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -405,7 +459,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game3TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 3 data...</span>
                               </td>
@@ -425,6 +479,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -434,7 +489,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game4TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 4 data...</span>
                               </td>
@@ -454,6 +509,7 @@ $currentUser = getCurrentUser();
                               <th scope="col">Player</th>
                               <th scope="col">Team</th>
                               <th scope="col">Score</th>
+                              <th scope="col">HDCP</th>
                               <th scope="col">Pin Diff</th>
                               <th scope="col">Strikes</th>
                               <th scope="col">Spares</th>
@@ -463,7 +519,7 @@ $currentUser = getCurrentUser();
                           </thead>
                           <tbody id="game5TableBody">
                             <tr>
-                              <td colspan="8" class="text-center py-4">
+                              <td colspan="10" class="text-center py-4">
                                 <div class="loading-spinner"></div>
                                 <span class="ms-2">Loading Game 5 data...</span>
                               </td>
@@ -494,8 +550,26 @@ $currentUser = getCurrentUser();
   <script>
     let currentData = null;
     let currentDateFilter = 'today';
+    let currentSessionId = null;
     let currentTeamHdcpTotals = {};
+    let currentTeamLogos = {};
     const currentUserId = <?php echo $_SESSION['user_id'] ?? 'null'; ?>; // Current logged-in user
+
+    // Helper to render clean team initials when no logo is uploaded
+    function getTeamInitials(name) {
+      const parts = String(name || 'T').trim().split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+      return String(name || 'T').slice(0, 2).toUpperCase();
+    }
+
+    function renderTeamChip(teamName) {
+      const safeName = teamName || 'No Team';
+      const logoUrl = currentTeamLogos[safeName] || null;
+      if (logoUrl) {
+        return `<span class="team-chip"><img src="${logoUrl}" alt="${safeName}"><span>${safeName}</span></span>`;
+      }
+      return `<span class="team-chip" style="padding-left: 10px;"><span>${safeName}</span></span>`;
+    }
 
     // Helper function to get profile picture URL
     function getProfilePictureUrl(player) {
@@ -509,14 +583,18 @@ $currentUser = getCurrentUser();
     }
 
     // Load data from backend
-    async function loadData(dateFilter = 'today') {
+    async function loadData(dateFilter = 'today', sessionId = null) {
       try {
         currentDateFilter = dateFilter;
+        currentSessionId = sessionId;
         
         const formData = new FormData();
         formData.append('action', 'get_players_data');
         formData.append('selected_date', dateFilter);
         formData.append('session_type', 'Team');
+        if (sessionId) {
+          formData.append('session_id', sessionId);
+        }
         
         const response = await fetch('ajax/session-management.php', {
           method: 'POST',
@@ -528,12 +606,13 @@ $currentUser = getCurrentUser();
         if (data.success) {
           currentData = data.players;
           currentTeamHdcpTotals = data.team_hdcp_totals || {};
+          currentTeamLogos = data.team_logos || {};
           updateAllTables();
           
           // Update the session title
           const sessionTitle = document.getElementById('sessionTitle');
-          if (sessionTitle && data.session_name) {
-            sessionTitle.textContent = data.session_name;
+          if (sessionTitle) {
+            sessionTitle.textContent = data.session_name || (dateFilter === 'all' ? 'All Time Rankings' : 'Team Score Table');
           }
           
           showNotification('Data loaded successfully!', 'success');
@@ -550,7 +629,7 @@ $currentUser = getCurrentUser();
     function updateOverallTable() {
       const tbody = document.getElementById('overallTableBody');
       if (!currentData || currentData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4">No data available</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="12" class="text-center text-muted py-4">No data available</td></tr>';
         return;
       }
       
@@ -558,20 +637,30 @@ $currentUser = getCurrentUser();
       const currentRows = tbody.querySelectorAll('tr');
       const isFirstLoad = currentRows.length === 0 || (currentRows.length === 1 && currentRows[0].querySelector('.loading-spinner'));
       
-      // Get first place total score as benchmark
-      const firstPlaceScore = currentData.length > 0 ? (currentData[0].total_score || 0) : 0;
+      // Sort by adjusted total (scratch + HDCP) just like Solo view
+      const sortedPlayers = [...currentData].sort((a, b) =>
+        ((Number(b.total_score) || 0) + (Number(b.hdcp_applied) || 0)) -
+        ((Number(a.total_score) || 0) + (Number(a.hdcp_applied) || 0))
+      );
+
+      // Get first place adjusted score as benchmark
+      const firstPlaceScore = sortedPlayers.length > 0
+        ? ((Number(sortedPlayers[0].total_score) || 0) + (Number(sortedPlayers[0].hdcp_applied) || 0))
+        : 0;
 
       let html = '';
-      currentData.forEach((player, index) => {
+      sortedPlayers.forEach((player, index) => {
         const rank = index + 1;
         const rankClass = rank === 1 ? 'rank-1' : rank === 2 ? 'rank-2' : rank === 3 ? 'rank-3' : 'rank-other';
         const teamName = player.team_name || 'No Team';
-        const totalScore = player.total_score || 0;
-        const avgScore = player.avg_score || 0;
-        const gamesPlayed = player.games_played || 0;
-        const bestScore = player.best_score || 0;
-        const totalStrikes = player.total_strikes || 0;
-        const totalSpares = player.total_spares || 0;
+        const scratchTotal = Number(player.scratch_total ?? player.total_score) || 0;
+        const hdcpApplied = Number(player.hdcp_applied) || 0;
+        const totalScore = scratchTotal + hdcpApplied;
+        const gamesPlayed = Number(player.games_played) || 0;
+        const avgScore = gamesPlayed > 0 ? (totalScore / gamesPlayed).toFixed(1) : 0;
+        const bestScore = Number(player.best_score) || 0;
+        const totalStrikes = Number(player.total_strikes) || 0;
+        const totalSpares = Number(player.total_spares) || 0;
         const lastUpdated = player.last_updated || 'Never';
 
         // Calculate pin difference from first place
@@ -596,8 +685,12 @@ $currentUser = getCurrentUser();
                 </div>
               </div>
             </td>
-            <td><span class="badge bg-info">${teamName}</span></td>
-            <td><span class="fw-bold text-success">${totalScore}</span></td>
+            <td>${renderTeamChip(teamName)}</td>
+            <td>
+              <span class="fw-bold text-success">${totalScore}</span>
+              <br><small class="text-muted">Scratch ${scratchTotal} + HDCP ${hdcpApplied}</small>
+            </td>
+            <td><span class="badge bg-info">${hdcpApplied}</span></td>
             <td>${pinDiffDisplay}</td>
             <td>${avgScore}</td>
             <td>${gamesPlayed}</td>
@@ -633,25 +726,25 @@ $currentUser = getCurrentUser();
     function updateGameTable(gameNumber) {
       const tbody = document.getElementById(`game${gameNumber}TableBody`);
       if (!currentData || currentData.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted py-4">No data available for Game ${gameNumber}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted py-4">No data available for Game ${gameNumber}</td></tr>`;
         return;
       }
 
       // Filter players who have scores for this game
       const gamePlayers = currentData.filter(player => {
         const gameScore = player[`game_${gameNumber}_score`];
-        return gameScore && gameScore.player_score > 0;
+        return gameScore && gameScore.player_score !== undefined && gameScore.player_score !== null;
       });
 
       if (gamePlayers.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted py-4">No scores available for Game ${gameNumber}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted py-4">No scores available for Game ${gameNumber}</td></tr>`;
         return;
       }
 
-      // Sort by score for this game
+      // Sort by adjusted score (scratch + HDCP) for this game
       gamePlayers.sort((a, b) => {
-        const scoreA = a[`game_${gameNumber}_score`].player_score;
-        const scoreB = b[`game_${gameNumber}_score`].player_score;
+        const scoreA = Number(a[`game_${gameNumber}_score`].adjusted_score ?? a[`game_${gameNumber}_score`].player_score) || 0;
+        const scoreB = Number(b[`game_${gameNumber}_score`].adjusted_score ?? b[`game_${gameNumber}_score`].player_score) || 0;
         return scoreB - scoreA;
       });
 
@@ -659,8 +752,10 @@ $currentUser = getCurrentUser();
       const currentRows = tbody.querySelectorAll('tr');
       const isFirstLoad = currentRows.length === 0 || (currentRows.length === 1 && currentRows[0].querySelector('.loading-spinner'));
 
-      // Get first place score as benchmark for this game
-      const firstPlaceScore = gamePlayers.length > 0 ? gamePlayers[0][`game_${gameNumber}_score`].player_score : 0;
+      // Get first place adjusted score as benchmark for this game
+      const firstPlaceScore = gamePlayers.length > 0
+        ? (Number(gamePlayers[0][`game_${gameNumber}_score`].adjusted_score ?? gamePlayers[0][`game_${gameNumber}_score`].player_score) || 0)
+        : 0;
 
       let html = '';
       gamePlayers.forEach((player, index) => {
@@ -668,7 +763,9 @@ $currentUser = getCurrentUser();
         const rankClass = rank === 1 ? 'rank-1' : rank === 2 ? 'rank-2' : rank === 3 ? 'rank-3' : 'rank-other';
         const teamName = player.team_name || 'No Team';
         const gameScore = player[`game_${gameNumber}_score`];
-        const score = gameScore.player_score;
+        const scratch = Number(gameScore.scratch_score ?? gameScore.player_score) || 0;
+        const hdcp = Number(gameScore.hdcp_applied) || 0;
+        const score = Number(gameScore.adjusted_score ?? (scratch + hdcp)) || 0;
         const strikes = gameScore.strikes || 0;
         const spares = gameScore.spares || 0;
         const openFrames = gameScore.open_frames || 0;
@@ -696,8 +793,12 @@ $currentUser = getCurrentUser();
                 </div>
               </div>
             </td>
-            <td><span class="badge bg-info">${teamName}</span></td>
-            <td><span class="fw-bold text-success">${score}</span></td>
+            <td>${renderTeamChip(teamName)}</td>
+            <td>
+              <span class="fw-bold text-success">${score}</span>
+              <br><small class="text-muted">Scratch ${scratch} + HDCP ${hdcp}</small>
+            </td>
+            <td><span class="badge bg-info">${hdcp}</span></td>
             <td>${pinDiffDisplay}</td>
             <td>${strikes}</td>
             <td>${spares}</td>
@@ -758,15 +859,15 @@ $currentUser = getCurrentUser();
           };
         }
         
-        teamStats[teamName].totalScore += player.total_score || 0;
-        teamStats[teamName].totalGames += player.games_played || 0;
-        teamStats[teamName].totalStrikes += player.total_strikes || 0;
-        teamStats[teamName].totalSpares += player.total_spares || 0;
+        teamStats[teamName].totalScore += Number(player.total_score) || 0;
+        teamStats[teamName].totalGames += Number(player.games_played) || 0;
+        teamStats[teamName].totalStrikes += Number(player.total_strikes) || 0;
+        teamStats[teamName].totalSpares += Number(player.total_spares) || 0;
         teamStats[teamName].players.push(player);
         
         // Track best player
-        if ((player.best_score || 0) > teamStats[teamName].bestScore) {
-          teamStats[teamName].bestScore = player.best_score || 0;
+        if ((Number(player.best_score) || 0) > teamStats[teamName].bestScore) {
+          teamStats[teamName].bestScore = Number(player.best_score) || 0;
           teamStats[teamName].bestPlayer = player.first_name + ' ' + player.last_name;
         }
       });
@@ -783,14 +884,29 @@ $currentUser = getCurrentUser();
         const adjustedTotal = team.totalScore + team.hdcpApplied;
         const avgPerPlayer = team.players.length > 0 ? (adjustedTotal / team.players.length).toFixed(1) : 0;
 
+        const logoUrl = currentTeamLogos[team.teamName] || null;
+        const logoTileHtml = logoUrl
+          ? `<div class="team-logo-tile"><img src="${logoUrl}" alt="${team.teamName}"></div>`
+          : `<div class="team-logo-fallback">${getTeamInitials(team.teamName)}</div>`;
+        const teamCellHtml = `
+          <div class="team-identity">
+            ${logoTileHtml}
+            <div>
+              <div class="team-name-title">${team.teamName}</div>
+              <div class="team-name-meta">${team.players.length} ${team.players.length === 1 ? 'player' : 'players'}</div>
+            </div>
+          </div>
+        `;
+
         html += `
           <tr data-team-name="${team.teamName}" style="transition: all 0.3s ease;">
             <td><span class="rank-badge ${rankClass}">${rank}</span></td>
-            <td><span class="badge bg-primary fs-6">${team.teamName}</span></td>
+            <td>${teamCellHtml}</td>
             <td>
               <span class="fw-bold text-success fs-5">${adjustedTotal}</span>
               <br><small class="text-muted">Scratch ${team.totalScore} + HDCP ${team.hdcpApplied}</small>
             </td>
+            <td><span class="badge bg-info">${team.hdcpApplied}</span></td>
             <td><span class="fw-bold text-info">${avgPerPlayer}</span></td>
             <td><span class="badge bg-secondary">${team.players.length}</span></td>
             <td>${team.totalGames}</td>
@@ -836,7 +952,9 @@ $currentUser = getCurrentUser();
     // Date filter functionality
     document.getElementById('dateFilter').addEventListener('change', function() {
       const selectedDate = this.value;
-      loadData(selectedDate);
+      const selectedOpt = this.options[this.selectedIndex];
+      const sid = selectedOpt ? selectedOpt.getAttribute('data-session-id') : null;
+      loadData(selectedDate, sid ? Number(sid) : null);
     });
 
     // Refresh table functionality
@@ -848,7 +966,7 @@ $currentUser = getCurrentUser();
       icon.classList.add('ti-spin');
       
       // Reload data
-      loadData(currentDateFilter).finally(() => {
+      loadData(currentDateFilter, currentSessionId).finally(() => {
         icon.classList.remove('ti-spin');
       });
     }
@@ -871,9 +989,10 @@ $currentUser = getCurrentUser();
 
     // Notification function
     function showNotification(message, type = 'info') {
+      const alertType = type === 'error' ? 'danger' : type;
       // Create notification element
       const notification = document.createElement('div');
-      notification.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
+      notification.className = `alert alert-${alertType} alert-dismissible fade show position-fixed`;
       notification.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
       notification.innerHTML = `
         ${message}
@@ -894,13 +1013,15 @@ $currentUser = getCurrentUser();
     document.addEventListener('DOMContentLoaded', function() {
       const dateFilter = document.getElementById('dateFilter');
       const selectedDate = dateFilter ? dateFilter.value : 'today';
-      loadData(selectedDate);
+      const selectedOpt = dateFilter ? dateFilter.options[dateFilter.selectedIndex] : null;
+      const sid = selectedOpt ? selectedOpt.getAttribute('data-session-id') : null;
+      loadData(selectedDate, sid ? Number(sid) : null);
     });
 
     // Auto-refresh every 30 seconds
     setInterval(() => {
       if (!document.hidden) {
-        loadData(currentDateFilter);
+        loadData(currentDateFilter, currentSessionId);
       }
     }, 30000);
   </script>

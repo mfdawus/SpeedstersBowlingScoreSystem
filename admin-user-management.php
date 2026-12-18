@@ -2,8 +2,13 @@
 require_once 'includes/auth.php';
 require_once 'includes/dashboard.php';
 require_once 'includes/user-management.php';
+require_once 'includes/team-management.php';
 require_once 'includes/profile-picture-helper.php';
 requireAdmin(); // Ensure user is admin
+
+// Load teams and logos for dropdowns and table display
+$allTeamsWithLogos = getAllTeamsWithLogos();
+$teamLogoMap = getTeamLogoMap();
 
 // User Management is fully functional - no maintenance mode needed
 
@@ -120,6 +125,10 @@ $allUsers = getAllUsersData();
                         <i class="ti ti-user-plus me-2"></i>
                         Add New Player
                       </button>
+                      <button class="btn btn-outline-primary" onclick="openManageTeamsModal()">
+                        <i class="ti ti-shield-plus me-2"></i>
+                        Teams &amp; Logos
+                      </button>
                       <button class="btn btn-success" onclick="exportUsers()">
                         <i class="ti ti-download me-2"></i>
                         Export Users
@@ -197,7 +206,16 @@ $allUsers = getAllUsersData();
                                   <img src="<?php echo htmlspecialchars(getProfilePictureUrl($user['profile_picture'] ?? null, true, $user['user_id'] ?? null)); ?>" alt="Player" class="rounded-circle me-2" width="32" height="32" style="object-fit: cover;">
                                   <div>
                                     <h6 class="mb-0 fw-bold"><?php echo htmlspecialchars($user['username']); ?></h6>
-                                    <small class="text-muted">Team: <?php echo htmlspecialchars($user['team_name'] ?? 'No Team'); ?></small>
+                                    <?php
+                                      $uTeam = $user['team_name'] ?? '';
+                                      $uTeamLogo = ($uTeam !== '' && isset($teamLogoMap[$uTeam])) ? $teamLogoMap[$uTeam] : null;
+                                    ?>
+                                    <small class="text-muted d-inline-flex align-items-center gap-1">
+                                      <?php if ($uTeamLogo): ?>
+                                        <img src="<?php echo htmlspecialchars($uTeamLogo); ?>" alt="<?php echo htmlspecialchars($uTeam); ?>" class="rounded" width="16" height="16" style="object-fit: cover;">
+                                      <?php endif; ?>
+                                      <span><?php echo htmlspecialchars($uTeam !== '' ? $uTeam : 'No Team'); ?></span>
+                                    </small>
                                   </div>
                                 </div>
                               </td>
@@ -1109,9 +1127,10 @@ $allUsers = getAllUsersData();
     
     // Notification function
     function showNotification(message, type = 'info') {
+      const alertType = type === 'error' ? 'danger' : type;
       // Create notification element
       const notification = document.createElement('div');
-      notification.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
+      notification.className = `alert alert-${alertType} alert-dismissible fade show position-fixed`;
       notification.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
       notification.innerHTML = `
         ${message}
@@ -1127,6 +1146,171 @@ $allUsers = getAllUsersData();
         }
       }, 3000);
     }
+
+    // =====================================================
+    // TEAMS & LOGOS MANAGEMENT
+    // =====================================================
+    let pendingTeamSelectId = null;
+
+    function openManageTeamsModal(selectElementId = null) {
+      pendingTeamSelectId = selectElementId;
+      const modalEl = document.getElementById('manageTeamsModal');
+      if (!modalEl) return;
+      const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+      modal.show();
+      loadTeamsList();
+    }
+
+    function escapeTeamHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function refreshTeamDropdowns(teams, selectTeamName = null) {
+      ['createTeamName', 'editTeamName'].forEach(selectId => {
+        const selectEl = document.getElementById(selectId);
+        if (!selectEl) return;
+        const prevVal = selectEl.value;
+        selectEl.innerHTML = '<option value="">No Team</option>';
+        teams.forEach(t => {
+          const opt = document.createElement('option');
+          opt.value = t.team_name;
+          opt.textContent = t.team_name;
+          selectEl.appendChild(opt);
+        });
+        if (selectTeamName && pendingTeamSelectId === selectId) {
+          selectEl.value = selectTeamName;
+        } else {
+          selectEl.value = prevVal;
+        }
+      });
+    }
+
+    function renderTeamsList(teams) {
+      const tbody = document.getElementById('manageTeamsTableBody');
+      if (!tbody) return;
+      if (!Array.isArray(teams) || teams.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">No teams created yet</td></tr>';
+        return;
+      }
+      tbody.innerHTML = teams.map(team => {
+        const logoHtml = team.logo_url
+          ? `<img src="${escapeTeamHtml(team.logo_url)}?v=${Date.now()}" alt="${escapeTeamHtml(team.team_name)}" class="rounded border" width="36" height="36" style="object-fit: cover;">`
+          : `<span class="d-inline-flex align-items-center justify-content-center rounded border bg-light text-muted" style="width: 36px; height: 36px;"><i class="ti ti-shield"></i></span>`;
+        return `
+          <tr>
+            <td>${logoHtml}</td>
+            <td class="fw-semibold">${escapeTeamHtml(team.team_name)}</td>
+            <td><span class="text-muted">${Number(team.member_count) || 0} active</span></td>
+            <td class="text-end">
+              <label class="btn btn-outline-secondary btn-sm mb-0" style="cursor: pointer;">
+                <i class="ti ti-upload me-1"></i>${team.logo_url ? 'Change Logo' : 'Add Logo'}
+                <input type="file" class="d-none" accept="image/jpeg,image/png,image/gif,image/webp" onchange="uploadExistingTeamLogo(${Number(team.team_id)}, this)">
+              </label>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadTeamsList() {
+      try {
+        const form = new FormData();
+        form.append('action', 'list_teams');
+        const res = await fetch('ajax/team-management.php', { method: 'POST', body: form });
+        const data = await res.json();
+        if (data.success) {
+          renderTeamsList(data.teams);
+          refreshTeamDropdowns(data.teams);
+        }
+      } catch (e) {
+        console.error('Failed to load teams:', e);
+      }
+    }
+
+    async function uploadExistingTeamLogo(teamId, fileInput) {
+      if (!fileInput || !fileInput.files || !fileInput.files[0]) return;
+      const form = new FormData();
+      form.append('action', 'update_team_logo');
+      form.append('team_id', teamId);
+      form.append('team_logo', fileInput.files[0]);
+      try {
+        const res = await fetch('ajax/team-management.php', { method: 'POST', body: form });
+        const data = await res.json();
+        if (data.success) {
+          showNotification(data.message, 'success');
+          renderTeamsList(data.teams);
+          refreshTeamDropdowns(data.teams);
+        } else {
+          showNotification(data.message || 'Failed to upload logo', 'error');
+        }
+      } catch (e) {
+        showNotification('Failed to upload team logo', 'error');
+      } finally {
+        fileInput.value = '';
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+      const logoInput = document.getElementById('newTeamLogo');
+      const previewImg = document.getElementById('newTeamLogoPreview');
+      const placeholderIcon = document.getElementById('newTeamLogoPlaceholder');
+      if (logoInput && previewImg && placeholderIcon) {
+        logoInput.addEventListener('change', function() {
+          const file = this.files && this.files[0];
+          if (file) {
+            const reader = new FileReader();
+            reader.onload = e => {
+              previewImg.src = e.target.result;
+              previewImg.style.display = 'block';
+              placeholderIcon.style.display = 'none';
+            };
+            reader.readAsDataURL(file);
+          } else {
+            previewImg.src = '';
+            previewImg.style.display = 'none';
+            placeholderIcon.style.display = '';
+          }
+        });
+      }
+
+      const createTeamForm = document.getElementById('createTeamForm');
+      if (createTeamForm) {
+        createTeamForm.addEventListener('submit', async function(e) {
+          e.preventDefault();
+          const btn = document.getElementById('createTeamSubmitBtn');
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = '<i class="ti ti-loader me-1"></i>Creating...';
+          try {
+            const form = new FormData(createTeamForm);
+            form.append('action', 'create_team');
+            const res = await fetch('ajax/team-management.php', { method: 'POST', body: form });
+            const data = await res.json();
+            if (data.success) {
+              showNotification(data.message, 'success');
+              createTeamForm.reset();
+              if (previewImg) { previewImg.src = ''; previewImg.style.display = 'none'; }
+              if (placeholderIcon) placeholderIcon.style.display = '';
+              renderTeamsList(data.teams);
+              refreshTeamDropdowns(data.teams, data.team ? data.team.team_name : null);
+              if (pendingTeamSelectId) {
+                const modalEl = document.getElementById('manageTeamsModal');
+                const modal = bootstrap.Modal.getInstance(modalEl);
+                if (modal) modal.hide();
+                pendingTeamSelectId = null;
+              }
+            } else {
+              showNotification(data.message || 'Failed to create team', 'error');
+            }
+          } catch (err) {
+            showNotification('Failed to create team', 'error');
+          } finally {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        });
+      }
+    });
   </script>
 
   <?php include 'modals/user-management-modals.php'; ?>

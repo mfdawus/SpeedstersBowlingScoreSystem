@@ -10,15 +10,60 @@ $userLaneAssignment = null;
 $laneMates = [];
 $duoInfo = null;
 $duoPartner = null;
+$teamMembers = [];
+$unassignedTeamCount = 0;
+$currentUserTeam = trim((string)($currentUser['team_name'] ?? ''));
+$laneSelectionMode = 'player_spin';
+$chosenTeamRepId = 0;
+$chosenTeamRepName = '';
+$canSpinAsTeamRep = false;
+$canSpinSelf = false;
 
 if ($currentUser) {
-    // Get active session
-    $activeSession = getActiveSession();
-    
+    // Find the user's participating Active or Scheduled session (Active prioritized, then nearest Scheduled)
+    $activeSession = null;
+    try {
+        $pdo = getDBConnection();
+        ensureLaneModeColumns($pdo);
+        $sessStmt = $pdo->prepare("
+            SELECT gs.*
+            FROM game_sessions gs
+            INNER JOIN session_participants sp ON gs.session_id = sp.session_id
+            WHERE sp.user_id = ?
+              AND gs.status IN ('Active', 'Scheduled')
+            ORDER BY (gs.status = 'Active') DESC, gs.session_date ASC, gs.session_time ASC
+            LIMIT 1
+        ");
+        $sessStmt->execute([$currentUser['user_id']]);
+        $activeSession = $sessStmt->fetch(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        error_log("Error finding user session in lane-booking.php: " . $e->getMessage());
+        $activeSession = getActiveSession();
+    }
+
     if ($activeSession) {
         // Check if user is participating in this session
         if (canUserParticipateInSession($currentUser['user_id'], $activeSession['session_id'])) {
             $userActiveSession = $activeSession;
+            $laneCfg = getLaneConfig($activeSession['session_id']);
+            $laneSelectionMode = $laneCfg['lane_selection_mode'] ?? 'player_spin';
+            $teamRepsMap = $laneCfg['team_representatives'] ?? [];
+            $isAdminViewer = (($currentUser['user_role'] ?? '') === 'Admin');
+            $laneVotingAllowed = empty($laneCfg['assignment_locked']) && $laneSelectionMode !== 'admin_auto';
+
+            if ($activeSession['game_mode'] === 'Team' && $currentUserTeam !== '' && isset($teamRepsMap[$currentUserTeam])) {
+                $chosenTeamRepId = (int)$teamRepsMap[$currentUserTeam];
+            }
+
+            if ($laneVotingAllowed) {
+                if ($activeSession['game_mode'] === 'Team' && $laneSelectionMode === 'team_rep_spin') {
+                    $canSpinAsTeamRep = ($isAdminViewer || ($chosenTeamRepId > 0 && $chosenTeamRepId === (int)$currentUser['user_id']));
+                    $canSpinSelf = $canSpinAsTeamRep;
+                } else {
+                    $canSpinSelf = true;
+                    $canSpinAsTeamRep = ($activeSession['game_mode'] === 'Team' && $currentUserTeam !== '');
+                }
+            }
             
             // Get user's current lane assignment/preference
             try {
@@ -125,6 +170,32 @@ if ($currentUser) {
                 }
             } catch (Exception $e) {
                     error_log("Error fetching duo info: " . $e->getMessage());
+                }
+            }
+
+            // Get team roster in this session if Team mode (for Team Representative wheel spin)
+            if ($activeSession['game_mode'] === 'Team' && $currentUserTeam !== '') {
+                try {
+                    $pdo = getDBConnection();
+                    $teamStmt = $pdo->prepare("
+                        SELECT u.user_id, u.first_name, u.last_name, u.profile_picture, sp.lane_number
+                        FROM session_participants sp
+                        JOIN users u ON u.user_id = sp.user_id
+                        WHERE sp.session_id = ? AND u.team_name = ?
+                        ORDER BY (u.user_id = ?) DESC, u.first_name ASC, u.last_name ASC
+                    ");
+                    $teamStmt->execute([$activeSession['session_id'], $currentUserTeam, $currentUser['user_id']]);
+                    $teamMembers = $teamStmt->fetchAll(PDO::FETCH_ASSOC);
+                    foreach ($teamMembers as $tm) {
+                        if (empty($tm['lane_number'])) {
+                            $unassignedTeamCount++;
+                        }
+                        if ($chosenTeamRepId > 0 && (int)$tm['user_id'] === $chosenTeamRepId) {
+                            $chosenTeamRepName = trim($tm['first_name'] . ' ' . $tm['last_name']);
+                        }
+                    }
+                } catch (Exception $e) {
+                    error_log("Error fetching team members in lane-booking.php: " . $e->getMessage());
                 }
             }
         }
@@ -466,10 +537,18 @@ if ($currentUser) {
                       </div>
                     </div>
                     <div class="d-flex flex-column flex-md-row gap-2">
-                      <?php if (!$userLaneAssignment): ?>
+                      <?php if (!$userLaneAssignment && $canSpinSelf): ?>
                       <button class="btn btn-primary" onclick="drawRandomLane()">
                         <i class="ti ti-target me-2"></i>Draw Your Lane
                       </button>
+                      <?php elseif (!$userLaneAssignment && $laneSelectionMode === 'admin_auto'): ?>
+                      <span class="badge bg-light text-dark fs-6">
+                        <i class="ti ti-wand me-1"></i>Admin Auto-Assign
+                      </span>
+                      <?php elseif (!$userLaneAssignment && $laneSelectionMode === 'team_rep_spin'): ?>
+                      <span class="badge bg-light text-dark fs-6">
+                        <i class="ti ti-users me-1"></i>Waiting for Team Rep
+                      </span>
                       <?php else: ?>
                       <span class="badge bg-success fs-6">
                         <i class="ti ti-check me-1"></i>Assigned to Lane <?php echo $userLaneAssignment; ?>
@@ -585,10 +664,18 @@ if ($currentUser) {
                     </div>
                     <div class="col-12 col-md-4 mt-3 mt-md-0">
                       <div class="d-flex align-items-center justify-content-md-end">
-                        <?php if (!$userLaneAssignment): ?>
+                        <?php if (!$userLaneAssignment && $canSpinSelf): ?>
                         <button class="btn btn-primary btn-lg" onclick="drawRandomLane()">
                           <i class="ti ti-target me-2"></i>Draw Your Lane
                         </button>
+                        <?php elseif (!$userLaneAssignment && $laneSelectionMode === 'admin_auto'): ?>
+                        <span class="badge bg-secondary fs-6 p-3">
+                          <i class="ti ti-wand me-2"></i>Assigned by Admin
+                        </span>
+                        <?php elseif (!$userLaneAssignment && $laneSelectionMode === 'team_rep_spin'): ?>
+                        <span class="badge bg-info fs-6 p-3">
+                          <i class="ti ti-users me-2"></i>Team Rep Spins
+                        </span>
                         <?php else: ?>
                         <span class="badge bg-success fs-5 p-3">
                           <i class="ti ti-check me-2"></i>Assigned
@@ -596,6 +683,121 @@ if ($currentUser) {
                         <?php endif; ?>
                       </div>
                     </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <?php endif; ?>
+
+          <?php if ($userActiveSession && $userActiveSession['game_mode'] === 'Team' && !empty($teamMembers)): ?>
+          <?php
+            $laneVotingOpen = $canSpinAsTeamRep;
+          ?>
+          <!-- Team Representative Lane Spin -->
+          <div class="row mt-4">
+            <div class="col-12">
+              <div class="card border-primary">
+                <div class="card-body">
+                  <div class="d-flex flex-column flex-md-row align-items-start align-items-md-center justify-content-between mb-3 gap-2">
+                    <div>
+                      <h5 class="card-title mb-1">
+                        <i class="ti ti-users-group me-2 text-primary"></i>
+                        Team Representative Wheel Spin — <?php echo htmlspecialchars($currentUserTeam); ?>
+                      </h5>
+                      <?php if ($laneSelectionMode === 'admin_auto'): ?>
+                        <small class="text-muted">Lanes for this match are assigned automatically by Admin.</small>
+                      <?php elseif ($laneSelectionMode === 'team_rep_spin' && !$canSpinAsTeamRep): ?>
+                        <small class="text-muted">
+                          <?php if ($chosenTeamRepName !== ''): ?>
+                            Team Representative: <strong><?php echo htmlspecialchars($chosenTeamRepName); ?></strong> — waiting for them to spin the wheel for <?php echo htmlspecialchars($currentUserTeam); ?>.
+                          <?php else: ?>
+                            Admin has not chosen a Team Representative for <?php echo htmlspecialchars($currentUserTeam); ?> yet.
+                          <?php endif; ?>
+                        </small>
+                      <?php else: ?>
+                        <small class="text-muted">
+                          <?php if ($laneSelectionMode === 'team_rep_spin' && $chosenTeamRepId === (int)$currentUser['user_id']): ?>
+                            <span class="badge bg-primary me-1">Chosen Team Representative</span>
+                          <?php endif; ?>
+                          Spin the wheel on behalf of any unassigned teammate, or spin once to assign one lane for all unassigned teammates.
+                        </small>
+                      <?php endif; ?>
+                    </div>
+                    <?php if ($laneVotingOpen && $unassignedTeamCount > 0): ?>
+                    <button class="btn btn-primary" onclick="spinForWholeTeam()">
+                      <i class="ti ti-rotate-clockwise-2 me-1"></i>
+                      Spin 1 Lane for Whole Team (<?php echo $unassignedTeamCount; ?> unassigned)
+                    </button>
+                    <?php elseif ($unassignedTeamCount === 0): ?>
+                    <span class="badge bg-success fs-6 px-3 py-2">
+                      <i class="ti ti-check me-1"></i>All Teammates Assigned
+                    </span>
+                    <?php elseif ($laneSelectionMode === 'team_rep_spin' && !$canSpinAsTeamRep): ?>
+                    <span class="badge bg-info fs-6 px-3 py-2">
+                      <i class="ti ti-user-star me-1"></i>Rep: <?php echo htmlspecialchars($chosenTeamRepName ?: 'TBD'); ?>
+                    </span>
+                    <?php else: ?>
+                    <span class="badge bg-secondary fs-6 px-3 py-2">
+                      <i class="ti ti-lock me-1"></i>Lane Voting Closed / Locked
+                    </span>
+                    <?php endif; ?>
+                  </div>
+
+                  <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                      <thead>
+                        <tr>
+                          <th>Teammate</th>
+                          <th>Lane Status</th>
+                          <th class="text-end">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <?php foreach ($teamMembers as $tm): ?>
+                        <?php
+                          $basePath = defined('BASE_PATH') ? BASE_PATH : '';
+                          $tmPic = (!empty($tm['profile_picture']) && $tm['profile_picture'] !== 'default-avatar.png')
+                            ? $basePath . '/uploads/profile_pictures/' . $tm['profile_picture']
+                            : $basePath . '/assets/images/profile/user-' . (($tm['user_id'] % 8) + 1) . '.jpg';
+                          $tmFullName = trim($tm['first_name'] . ' ' . $tm['last_name']);
+                          $isSelf = ((int)$tm['user_id'] === (int)$currentUser['user_id']);
+                        ?>
+                        <tr>
+                          <td>
+                            <div class="d-flex align-items-center">
+                              <img src="<?php echo htmlspecialchars($tmPic); ?>" alt="Player" class="rounded-circle me-2" width="32" height="32" style="object-fit: cover;">
+                              <div>
+                                <span class="fw-semibold"><?php echo htmlspecialchars($tmFullName); ?></span>
+                                <?php if ($isSelf): ?>
+                                  <span class="badge bg-primary ms-1">You</span>
+                                <?php endif; ?>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <?php if (!empty($tm['lane_number'])): ?>
+                              <span class="badge bg-success">Lane <?php echo (int)$tm['lane_number']; ?></span>
+                            <?php else: ?>
+                              <span class="badge bg-warning text-dark">Not Assigned</span>
+                            <?php endif; ?>
+                          </td>
+                          <td class="text-end">
+                            <?php if (empty($tm['lane_number']) && $laneVotingOpen): ?>
+                              <button class="btn btn-outline-primary btn-sm"
+                                      onclick="spinForTeammate(<?php echo (int)$tm['user_id']; ?>, <?php echo htmlspecialchars(json_encode($tmFullName), ENT_QUOTES); ?>)">
+                                <i class="ti ti-rotate-clockwise-2 me-1"></i>Spin for <?php echo $isSelf ? 'Myself' : htmlspecialchars($tm['first_name']); ?>
+                              </button>
+                            <?php elseif (!empty($tm['lane_number'])): ?>
+                              <span class="text-success small"><i class="ti ti-check me-1"></i>Locked In</span>
+                            <?php else: ?>
+                              <span class="text-muted small">Locked</span>
+                            <?php endif; ?>
+                          </td>
+                        </tr>
+                        <?php endforeach; ?>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               </div>
@@ -637,18 +839,6 @@ if ($currentUser) {
                           ");
                           $stmt->execute([$currentUser['user_id']]);
                           $laneHistory = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                          // Fetch all players currently assigned to the user's lane
-                if ($userLaneAssignment) {
-                    $matesStmt = $pdo->prepare("
-                        SELECT u.user_id, u.first_name, u.last_name, u.profile_picture
-                        FROM session_participants sp
-                        JOIN users u ON sp.user_id = u.user_id
-                        WHERE sp.session_id = ? AND sp.lane_number = ?
-                        ORDER BY (u.user_id = ?) DESC, u.first_name ASC, u.last_name ASC
-                    ");
-                    $matesStmt->execute([$activeSession['session_id'], $userLaneAssignment, $currentUser['user_id']]);
-                    $laneMates = $matesStmt->fetchAll(PDO::FETCH_ASSOC);
-                }
             } catch (Exception $e) {
                           // Handle error silently
                       }
@@ -895,17 +1085,30 @@ if ($currentUser) {
     let currentUserLane = <?php echo $userLaneAssignment ? $userLaneAssignment : 'null'; ?>;
     let bookingSpinWheel = null;
 
-    // Open Spin-a-Wheel modal and draw random lane
-    async function drawRandomLane(triggerBtn) {
+    // Open Spin-a-Wheel modal (supports self, specific teammate, or whole team)
+    async function openLaneWheelModal(options = {}) {
       if (!currentSessionId) {
         alert('No active session found');
         return;
       }
 
-      if (currentUserLane) {
+      const mode = options.mode || 'self'; // 'self' | 'teammate' | 'team'
+      const targetUserId = options.targetUserId || null;
+      const targetName = options.targetName || '';
+
+      if (mode === 'self' && currentUserLane) {
         alert('You already have a lane assigned!');
         return;
       }
+
+      const modalTitle = mode === 'team'
+        ? 'Team Representative: Spin for Whole Team'
+        : (mode === 'teammate' ? 'Spin for ' + targetName : 'Spin for Your Lane');
+      const modalSubtitle = mode === 'team'
+        ? 'Spin once to assign all unassigned members of your team to an available lane.'
+        : (mode === 'teammate'
+            ? 'Spin the wheel to draw an available lane for ' + targetName + '.'
+            : 'Spin the wheel to draw an available lane for this session.');
 
       // Ensure modal exists in DOM
       let modalEl = document.getElementById('spinWheelModal');
@@ -918,11 +1121,11 @@ if ($currentUser) {
           <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
               <div class="modal-header">
-                <h5 class="modal-title"><i class="ti ti-rotate-clockwise-2 me-2 text-primary"></i>Spin for Your Lane</h5>
+                <h5 class="modal-title" id="bookingWheelTitle"><i class="ti ti-rotate-clockwise-2 me-2 text-primary"></i>Spin for Your Lane</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
               </div>
               <div class="modal-body text-center p-4">
-                <p class="text-muted small mb-3">Spin the wheel to draw an available lane for this session.</p>
+                <p id="bookingWheelSubtitle" class="text-muted small mb-3"></p>
                 <div id="bookingWheelContainer" class="mb-3"></div>
                 <p id="bookingWheelStatus" class="text-muted small mb-0"></p>
               </div>
@@ -937,11 +1140,17 @@ if ($currentUser) {
         document.body.appendChild(modalEl);
       }
 
+      const titleEl = document.getElementById('bookingWheelTitle');
+      const subtitleEl = document.getElementById('bookingWheelSubtitle');
+      const statusEl = document.getElementById('bookingWheelStatus');
+      const spinBtn = document.getElementById('bookingSpinBtn');
+      if (titleEl) titleEl.innerHTML = '<i class="ti ti-rotate-clockwise-2 me-2 text-primary"></i>' + modalTitle;
+      if (subtitleEl) subtitleEl.textContent = modalSubtitle;
+      spinBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin Wheel';
+
       const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
       modal.show();
 
-      const statusEl = document.getElementById('bookingWheelStatus');
-      const spinBtn = document.getElementById('bookingSpinBtn');
       statusEl.textContent = 'Loading available lanes...';
       spinBtn.disabled = true;
 
@@ -976,7 +1185,14 @@ if ($currentUser) {
 
         try {
           const form = new FormData();
-          form.append('action', 'draw_random_lane');
+          if (mode === 'team') {
+            form.append('action', 'draw_team_lane');
+          } else {
+            form.append('action', 'draw_random_lane');
+            if (mode === 'teammate' && targetUserId) {
+              form.append('target_user_id', targetUserId);
+            }
+          }
           form.append('session_id', currentSessionId);
 
           const response = await fetch('ajax/session-management.php', {
@@ -993,17 +1209,31 @@ if ($currentUser) {
           }
 
           await bookingSpinWheel.spinToLane(result.lane_number);
-          currentUserLane = result.lane_number;
-          statusEl.textContent = 'Assigned to Lane ' + result.lane_number + '.';
+          if (mode === 'self') {
+            currentUserLane = result.lane_number;
+          }
+          statusEl.textContent = result.message || ('Assigned to Lane ' + result.lane_number + '.');
           spinBtn.innerHTML = '<i class="ti ti-check me-2"></i>Lane ' + result.lane_number + ' Assigned';
-          setTimeout(() => location.reload(), 900);
+          setTimeout(() => location.reload(), 1000);
         } catch (error) {
           console.error('Error:', error);
-          statusEl.textContent = 'An error occurred while drawing your lane.';
+          statusEl.textContent = 'An error occurred while drawing the lane.';
           spinBtn.disabled = false;
           spinBtn.innerHTML = '<i class="ti ti-player-play me-2"></i>Spin Wheel';
         }
       };
+    }
+
+    function drawRandomLane(triggerBtn) {
+      return openLaneWheelModal({ mode: 'self' });
+    }
+
+    function spinForTeammate(targetUserId, targetName) {
+      return openLaneWheelModal({ mode: 'teammate', targetUserId, targetName });
+    }
+
+    function spinForWholeTeam() {
+      return openLaneWheelModal({ mode: 'team' });
     }
   </script>
   
