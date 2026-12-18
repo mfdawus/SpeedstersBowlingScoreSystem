@@ -43,6 +43,48 @@ function normalizeLaneSelectionMode($rawMode, $rawOpen = 1) {
     ];
 }
 
+function parseAvailableLanesInput($rawInput) {
+    if ($rawInput === null) {
+        return null;
+    }
+    if (is_array($rawInput)) {
+        $nums = array_values(array_unique(array_filter(array_map('intval', $rawInput), fn($n) => $n > 0)));
+        return !empty($nums) ? json_encode($nums) : null;
+    }
+    $str = trim((string)$rawInput);
+    if ($str === '') {
+        return null;
+    }
+    $decoded = json_decode($str, true);
+    if (is_array($decoded)) {
+        $nums = array_values(array_unique(array_filter(array_map('intval', $decoded), fn($n) => $n > 0)));
+        return !empty($nums) ? json_encode($nums) : null;
+    }
+    $parsed = [];
+    foreach (explode(',', $str) as $part) {
+        $part = trim($part);
+        if (preg_match('/^(\d+)\s*[-–—]\s*(\d+)$/u', $part, $m)) {
+            $start = (int)$m[1];
+            $end = (int)$m[2];
+            if ($start > $end) {
+                [$start, $end] = [$end, $start];
+            }
+            if ($start > 0 && ($end - $start) <= 100) {
+                for ($n = $start; $n <= $end; $n++) {
+                    $parsed[] = $n;
+                }
+            }
+        } elseif (is_numeric($part)) {
+            $n = (int)$part;
+            if ($n > 0) {
+                $parsed[] = $n;
+            }
+        }
+    }
+    $parsed = array_values(array_unique($parsed));
+    return !empty($parsed) ? json_encode($parsed) : null;
+}
+
 // Create a new game session
 function createGameSession($data) {
     try {
@@ -75,7 +117,7 @@ function createGameSession($data) {
             $laneMode['open'],
             $laneMode['mode'],
             $data['assignment_locked'] ?? 0,
-            $data['available_lanes'] ?? null
+            parseAvailableLanesInput($data['available_lanes'] ?? null)
         ]);
         
         return $result ? $pdo->lastInsertId() : false;
@@ -1277,7 +1319,7 @@ function updateGameSession($sessionId, $data) {
             $laneMode['open'],
             $laneMode['mode'],
             $data['assignment_locked'] ?? 0,
-            $data['available_lanes'] ?? null,
+            parseAvailableLanesInput($data['available_lanes'] ?? null),
             $sessionId
         ]);
         

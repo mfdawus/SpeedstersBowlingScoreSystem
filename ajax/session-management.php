@@ -731,6 +731,7 @@ case 'get_players_data':
         'session_hdcp_status' => $sessionHdcpStatus ?? 'Disabled',
         'team_hdcp_totals' => $teamHdcpTotals,
         'team_logos' => getTeamLogoMap(),
+        'available_lanes' => $sessionId ? getAvailableLanes($sessionId) : range(1, 12),
         'debug' => [
             'query1_time' => round($query1Time, 2),
             'query2_time' => round($query2Time, 2),

@@ -809,6 +809,7 @@ try {
     // Cache for loaded data
     const dataCache = {};
     let teamLogosMap = {};
+    let sessionAvailableLanes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     const initialRequestedSessionId = <?php echo $activeSessionId ? (int)$activeSessionId : 'null'; ?>;
     let activeRequestedSessionId = initialRequestedSessionId;
     
@@ -871,6 +872,11 @@ try {
               const data = JSON.parse(xhr.responseText);
               if (data.success) {
                 teamLogosMap = data.team_logos || {};
+                if (Array.isArray(data.available_lanes) && data.available_lanes.length > 0) {
+                  sessionAvailableLanes = data.available_lanes.map(Number);
+                } else {
+                  sessionAvailableLanes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+                }
                 dataCache[cacheKey] = data.players;
                 window.currentSessionId = data.session_id || null;
                 updateHdcpBanner(data.session_id, data.session_hdcp_status);
@@ -1102,9 +1108,14 @@ try {
               ${renderTeamBadgeWithLogo(player.team_name)}
             </td>
             <td class="text-center">
-              <select class="form-select form-select-sm" data-user-id="${player.user_id}" onchange="updatePlayerLane(${player.user_id}, this.value)" style="min-width: 80px;">
+              <select class="form-select form-select-sm" data-user-id="${player.user_id}" onchange="updatePlayerLane(${player.user_id}, this.value)" style="min-width: 90px;">
                 <option value="">Select</option>
-                ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(lane => `<option value="${lane}" ${player.lane_number == lane ? 'selected' : ''}>Lane ${lane}</option>`).join('')}
+                ${(() => {
+                  const lanes = [...sessionAvailableLanes];
+                  const curLane = player.lane_number ? Number(player.lane_number) : null;
+                  if (curLane && !lanes.includes(curLane)) lanes.push(curLane);
+                  return lanes.map(lane => `<option value="${lane}" ${curLane === Number(lane) ? 'selected' : ''}>Lane ${lane}</option>`).join('');
+                })()}
               </select>
             </td>
             <td>

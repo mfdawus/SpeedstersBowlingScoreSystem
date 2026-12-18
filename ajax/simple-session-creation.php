@@ -78,7 +78,7 @@ if ($action === 'create_session_draft') {
             $laneMode['open'],
             $laneMode['mode'],
             $_POST['assignment_locked'] ?? 0,
-            !empty($_POST['available_lanes']) ? json_encode(array_map('intval', explode(',', $_POST['available_lanes']))) : null
+            parseAvailableLanesInput($_POST['available_lanes'] ?? null)
         ]);
         
         if ($result) {
